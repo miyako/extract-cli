@@ -12,6 +12,7 @@
  * section header, list bullets are stripped, page breaks are kept in the
  * IR only, and prov carries the page and a bottom-left bounding box. */
 #include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -646,6 +647,14 @@ static void turn_runs(pdf_runs *R, int turn, double w, double h)
 
 /* ------------------------------------------------------------ furniture */
 
+static double body_size(const layout *L)
+{
+    int k, best = 0;
+    for (k = 1; k < 400; k++)
+        if (L->hist[k] > L->hist[best]) best = k;
+    return best ? best / 2.0 : 10;
+}
+
 static int is_page_number(const char *s, size_t n)
 {
     size_t k = 0, digits = 0, letters = 0;
@@ -674,22 +683,41 @@ static void mark_furniture(layout *L)
     fkey *keys = NULL;
     size_t *li;
     if (!L->n) return;
+    double *top, *bot, body = body_size(L);
     li = (size_t *)malloc(L->n * sizeof *li);
-    if (!li) return;
-    /* candidate lines: in the top or bottom 9% of their page */
+    top = (double *)malloc(L->npages * sizeof *top);
+    bot = (double *)malloc(L->npages * sizeof *bot);
+    if (!li || !top || !bot) {
+        free(li);
+        free(top);
+        free(bot);
+        return;
+    }
+    for (i = 0; i < L->npages; i++) top[i] = -1e30, bot[i] = 1e30;
+    for (i = 0; i < L->n; i++) { /* the highest and lowest text on each page */
+        const pline *l = &L->v[i];
+        if (l->y1 > top[l->page - 1]) top[l->page - 1] = l->y1;
+        if (l->y0 < bot[l->page - 1]) bot[l->page - 1] = l->y0;
+    }
+    /* candidate lines: in the top or bottom 15% of their page; page numbers
+     * in the outer 9% or on the first or last line of the page */
     for (i = 0; i < L->n; i++) {
         pline *l = &L->v[i];
         double h = L->ph[l->page - 1];
-        int edge = l->y0 > h * 0.91 || l->y1 < h * 0.09;
+        int edge = l->y0 > h * 0.85 || l->y1 < h * 0.15;
+        int outer = l->y0 > h * 0.91 || l->y1 < h * 0.09 ||
+                    (edge && !l->bold && l->size <= body * 1.05 &&
+                     (l->y1 >= top[l->page - 1] - 0.5 * l->size || l->y0 <= bot[l->page - 1] + 0.5 * l->size));
         char *key;
         size_t k, j;
         li[i] = (size_t)-1;
         if (!edge) continue;
-        if (is_page_number(L->text.p + l->off, l->n)) {
+        if (outer && is_page_number(L->text.p + l->off, l->n)) {
             l->furniture = 1;
             continue;
         }
         if (L->npages < 3) continue;
+        if (is_page_number(L->text.p + l->off, l->n)) continue; /* a bare number elsewhere: a section number */
         key = (char *)malloc(l->n + 1);
         if (!key) continue;
         for (k = 0, j = 0; k < l->n; k++) {
@@ -732,6 +760,8 @@ static void mark_furniture(layout *L)
     for (i = 0; i < nk; i++) free(keys[i].key);
     free(keys);
     free(li);
+    free(top);
+    free(bot);
 }
 
 /* ------------------------------------------------------- reading order */
@@ -889,6 +919,7 @@ typedef struct {
     size_t nchars, nlines;
     int    bold, mono, italic;
     int    marker, pic;
+    size_t mk;          /* bytes of list marker (with its space) just before off */
     double last_x1;
     int    ends_hyphen;
 } para;
@@ -926,8 +957,9 @@ static int para_new(paras *P, const pline *l, const char *src, size_t page)
     p->nchars = l->nchars;
     p->last_x1 = l->x1;
     if (l->marker == MK_BULLET || l->marker == MK_NUMBER) skip = l->mk_len;
-    p->off = P->text.n;
-    ux_buf_put(&P->text, src + l->off + skip, l->n - skip);
+    ux_buf_put(&P->text, src + l->off, l->n); /* the marker stays just before the text */
+    p->mk = skip;
+    p->off = P->text.n - l->n + skip;
     p->n = l->n - skip;
     return P->text.oom ? -1 : 0;
 }
@@ -993,6 +1025,7 @@ static void order_rows(const layout *L, item *v, size_t n)
     qsort(v, n, sizeof *v, cmp_item_row);
 }
 
+
 /* One XY-cut leaf: lines top to bottom (side-by-side pieces in x order). */
 static int leaf_paras(layout *L, paras *P, item *v, size_t n, size_t page)
 {
@@ -1000,7 +1033,8 @@ static int leaf_paras(layout *L, paras *P, item *v, size_t n, size_t page)
     double left = 1e30, right = -1e30, *gaps, ld = 0;
     size_t ng = 0;
     const pline *prev = NULL;
-    double item_text_x = 0;
+    double item_text_x = 0, body = body_size(L);
+    int hanging = 0;
     if (!n) return 0;
     order_rows(L, v, n);
     for (i = 0; i < n; i++) {
@@ -1034,6 +1068,31 @@ static int leaf_paras(layout *L, paras *P, item *v, size_t n, size_t page)
         ld = gaps[ng / 2];
     }
     free(gaps);
+    {   /* hanging indent (bibliographies): lines at the margin are mostly
+         * single lines followed by indented ones, the reverse of first-line
+         * indents */
+        size_t runs_left = 0, single_left = 0, run = 0, indented = 0;
+        int last = 0; /* 1 margin, 2 indented */
+        for (i = 0; i < n; i++) {
+            const pline *l;
+            int kind;
+            if (v[i].pic) { last = 0; run = 0; continue; }
+            l = &L->v[v[i].idx];
+            if (l->rtl) { hanging = 0; break; }
+            if (fabs(l->x0 - left) < 0.5 * l->size) kind = 1;
+            else if (l->x0 - left < 4 * l->size) kind = 2;
+            else kind = 0;
+            if (kind == 2) indented++;
+            if (kind != last) {
+                if (last == 1) { runs_left++; if (run == 1) single_left++; }
+                run = 0;
+            }
+            run++;
+            last = kind;
+        }
+        if (last == 1) { runs_left++; if (run == 1) single_left++; }
+        hanging = runs_left >= 3 && single_left * 5 >= runs_left * 4 && indented >= runs_left / 2;
+    }
     for (i = 0; i < n; i++) {
         const pline *l;
         int brk = 0;
@@ -1066,10 +1125,17 @@ static int leaf_paras(layout *L, paras *P, item *v, size_t n, size_t page)
             if (fabs(bd) < 0.3 * sz) {
                 /* a piece of the same visual line: join */
                 brk = 0;
+            } else if (hanging && !l->mono && l->x0 - left > 0.5 * sz && l->x0 - left < 4 * sz) {
+                brk = 0; /* indented under an entry: "561. Springer" continues it */
             } else if (l->marker != MK_NONE) brk = 1;
             else if (fabs(l->size - prev->size) > 0.12 * sz) brk = 1;
+            else if (cur->nlines == 1 && fabs(l->size - prev->size) > 0.06 * sz &&
+                     (prev->x1 - prev->x0 < 0.8 * (right - left) || cur->marker == MK_NUMBER || cur->marker == MK_KEEP))
+                brk = 1; /* a short line a little larger or smaller: a heading */
             else if (l->bold != prev->bold && (cur->nlines <= 2 || l->bold)) brk = 1;
             else if (l->mono != prev->mono) brk = 1;
+            else if (cur->nlines == 1 && l->italic != prev->italic && prev->x1 < right - 4 * sz)
+                brk = 1; /* a short italic line before plain text: a run-in heading */
             else if (ld > 0 && bd / sz > ld * 1.3 + 0.1) brk = 1;
             else if (ld <= 0 && vgap > 0.6 * sz) brk = 1;
             else if (bd > 2.2 * sz) brk = 1;
@@ -1078,6 +1144,11 @@ static int leaf_paras(layout *L, paras *P, item *v, size_t n, size_t page)
                 if (l->x0 < item_text_x - 0.8 * sz &&
                     (ends_sentence(P->text.p + cur->off, cur->n) || prev->x1 < right - 4 * sz))
                     brk = 1; /* back at the marker column after a finished item */
+            } else if (hanging && !l->mono) {
+                brk = fabs(l->x0 - left) < 0.5 * sz; /* an entry starts at the margin */
+            } else if (l->size >= 1.15 * body && fabs(l->size - prev->size) < 0.03 * sz && l->bold == prev->bold &&
+                       bd < 1.6 * sz) {
+                brk = 0; /* the next line of a large heading (centred lines are no indent) */
             } else if (!l->rtl && l->x0 - left > 0.9 * sz && fabs(prev->x0 - left) < 0.5 * sz && !l->mono) {
                 brk = 1; /* first-line indent */
             } else if (l->rtl && right - l->x1 > 0.9 * sz && fabs(right - prev->x1) < 0.5 * sz) {
@@ -1103,8 +1174,11 @@ static int leaf_paras(layout *L, paras *P, item *v, size_t n, size_t page)
                     if (ct[q] < '0' || ct[q] > '9') mk = MK_NONE;
             }
             if (mk != MK_NONE) {
-                P->text.n = cur->off;
+                P->text.n = cur->off + cur->n; /* keep the marker before the text */
+                ux_buf_putc(&P->text, ' ');
                 ux_buf_put(&P->text, L->text.p + l->off, l->n);
+                cur->mk = cur->n + 1;
+                cur->off += cur->mk;
                 cur->n = l->n;
                 cur->marker = mk;
                 cur->nchars = l->nchars;
@@ -1134,13 +1208,6 @@ static int leaf_paras(layout *L, paras *P, item *v, size_t n, size_t page)
 
 /* ------------------------------------------------------------- classify */
 
-static double body_size(const layout *L)
-{
-    int k, best = 0;
-    for (k = 1; k < 400; k++)
-        if (L->hist[k] > L->hist[best]) best = k;
-    return best ? best / 2.0 : 10;
-}
 
 static int is_caption(const char *s, size_t n)
 {
@@ -1153,7 +1220,7 @@ static int is_caption(const char *s, size_t n)
     return 0;
 }
 
-static int looks_heading(const para *p, const char *s, double body)
+static int looks_heading(const para *p, const char *s, double body, int numbered)
 {
     size_t k, letters = 0;
     if (p->nlines > 3 || p->nchars > 200 || p->nchars < 2) return 0;
@@ -1166,7 +1233,65 @@ static int looks_heading(const para *p, const char *s, double body)
     if (p->n && s[p->n - 1] == '.' && p->nchars > 60) return 0;
     if (p->n && (s[p->n - 1] == ',' || s[p->n - 1] == ';')) return 0;
     if (p->size >= body * 1.15 && p->nlines <= 3) return 1;
+    /* "(1) Title" a little larger than the text: numbered headings only */
+    if (numbered && p->size >= body * 1.06 && p->nlines == 1 && p->nchars <= 100 && !ends_sentence(s, p->n)) return 1;
     if (p->bold && p->size >= body * 0.95 && p->nlines <= 2 && p->nchars <= 120 && !ends_sentence(s, p->n)) return 1;
+    return 0;
+}
+
+/* "4", "4.1", "4.12." then a space and a letter: the bytes of the number */
+static size_t section_number(const char *s, size_t n)
+{
+    size_t k = 0, parts = 0;
+    for (;;) {
+        size_t d = 0;
+        while (k < n && s[k] >= '0' && s[k] <= '9' && d < 3) k++, d++;
+        if (!d) return 0;
+        parts++;
+        if (k < n && s[k] == '.' && parts < 5) {
+            k++;
+            if (k < n && s[k] >= '0' && s[k] <= '9') continue;
+        }
+        break;
+    }
+    if (k + 1 >= n || s[k] != ' ') return 0;
+    {
+        unsigned char c = (unsigned char)s[k + 1];
+        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c >= 0x80)) return 0;
+    }
+    return k;
+}
+
+/* a one-line numbered section title set apart by weight, slant or size */
+static int section_heading(const para *p, const char *s, size_t n, double body)
+{
+    if (p->nlines != 1 || p->nchars > 100 || !section_number(s, n)) return 0;
+    if (s[n - 1] == ',' || s[n - 1] == ';') return 0;
+    return p->bold || p->italic || p->size >= body * 1.06;
+}
+
+/* a heading that starts a bibliography */
+static int refs_heading(const char *s, size_t n)
+{
+    static const char *const names[] = {"references", "reference", "bibliography", "literature", "literature cited",
+                                        "works cited", "literatur", "literaturverzeichnis", "r\xC3\xA9" "f\xC3\xA9" "rences",
+                                        "bibliographie", "referencias", "refer\xC3\xAAncias", "\xE5\x8F\x82\xE8\x80\x83\xE6\x96\x87\xE7\x8C\xAE",
+                                        "\xEC\xB0\xB8\xEA\xB3\xA0\xEB\xAC\xB8\xED\x97\x8C", NULL};
+    char low[64];
+    size_t k, m = 0;
+    while (n && (s[n - 1] == ' ' || s[n - 1] == ':' || s[n - 1] == '.')) n--;
+    {   /* skip a section number */
+        size_t q = section_number(s, n);
+        if (q) { s += q + 1; n -= q + 1; }
+    }
+    if (n >= sizeof low) return 0;
+    for (k = 0; k < n; k++) {
+        char c = s[k];
+        low[m++] = (c >= 'A' && c <= 'Z') ? (char)(c + 32) : c;
+    }
+    low[m] = 0;
+    for (k = 0; names[k]; k++)
+        if (!strcmp(low, names[k])) return 1;
     return 0;
 }
 
@@ -1177,7 +1302,7 @@ static int emit(ux_doc *doc, const layout *L, const paras *P)
     size_t i, page = 0;
     double body = body_size(L);
     unsigned list_id = 0;
-    int last_list = 0;
+    int last_list = 0, in_refs = 0;
     for (i = 0; i < P->n; i++) {
         const para *p = &P->v[i];
         const char *s = P->text.p + p->off;
@@ -1197,6 +1322,10 @@ static int emit(ux_doc *doc, const layout *L, const paras *P)
         } else if (p->mono && p->nlines >= 2) {
             b = ux_doc_add_text(doc, UX_CODE, 0, s, p->n);
             last_list = 0;
+        } else if (((p->marker == MK_NUMBER || p->marker == MK_KEEP) && p->nlines == 1 && looks_heading(p, s, body, 1)) ||
+                   section_heading(p, s - p->mk, p->n + p->mk, body)) { /* "1. Introduction": a numbered heading */
+            b = ux_doc_add_text(doc, UX_HEADING, 2, s - p->mk, p->n + p->mk);
+            last_list = 0;
         } else if (p->marker == MK_BULLET || p->marker == MK_NUMBER || p->marker == MK_KEEP) {
             int ordered = p->marker == MK_NUMBER;
             if (!last_list || last_list != (ordered ? 2 : 1)) list_id = ux_doc_new_list(doc);
@@ -1206,14 +1335,20 @@ static int emit(ux_doc *doc, const layout *L, const paras *P)
                 b->list_id = list_id;
             }
             last_list = ordered ? 2 : 1;
-        } else if (looks_heading(p, s, body)) {
+        } else if (looks_heading(p, s, body, 0)) {
             b = ux_doc_add_text(doc, UX_HEADING, 2, s, p->n);
             last_list = 0;
+        } else if (in_refs) { /* a bibliography entry: a list item, as docling's model has it */
+            if (last_list != 1) list_id = ux_doc_new_list(doc);
+            b = ux_doc_add_text(doc, UX_LIST_ITEM, 0, s, p->n);
+            if (b) b->list_id = list_id;
+            last_list = 1;
         } else {
             b = ux_doc_add_text(doc, UX_PARAGRAPH, 0, s, p->n);
             last_list = 0;
         }
         if (!b) return UX_E_NOMEM;
+        if (b->kind == UX_HEADING) in_refs = refs_heading(b->text.p, b->text.n);
         b->prov.page = p->page;
         b->prov.has_bbox = 1;
         {
@@ -1265,6 +1400,26 @@ static int page_layout(layout *L, paras *P, size_t page)
             rc = -1;
             goto out;
         }
+    }
+    /* a picture mostly covered by text is a background (a banner behind a
+     * heading, a tinted box): its text is kept and the picture dropped */
+    for (k = 0; k < items.n;) {
+        item *pc = &items.v[k];
+        double ta = 0, pa = (pc->x1 - pc->x0) * (pc->y1 - pc->y0), lh = 0;
+        for (i = first; i < last; i++) {
+            const pline *l = &L->v[i];
+            double cx = (l->x0 + l->x1) / 2, cy = (l->y0 + l->y1) / 2;
+            if (!l->furniture && cx > pc->x0 && cx < pc->x1 && cy > pc->y0 && cy < pc->y1) {
+                ta += (l->x1 - l->x0) * (l->y1 - l->y0);
+                if (l->y1 - l->y0 > lh) lh = l->y1 - l->y0;
+            }
+        }
+        /* mostly text, or a strip one or two lines high (a heading banner) */
+        if (pa > 0 && (ta >= 0.2 * pa || (lh > 0 && pc->y1 - pc->y0 < 2.5 * lh))) {
+            items.v[k] = items.v[--items.n];
+            continue;
+        }
+        k++;
     }
     sizes = (double *)malloc((last - first + 1) * sizeof *sizes);
     if (!sizes) {
@@ -1399,6 +1554,20 @@ int ux_parse_pdf(const uint8_t *data, size_t len, const ux_parse_opts *o, ux_doc
         ux_buf_free(&R.text);
     }
     mark_furniture(&L);
+    {   /* EXTRACT_PDF_DEBUG=lines prints every line (development aid) */
+        const char *e = getenv("EXTRACT_PDF_DEBUG");
+        if (e && !strcmp(e, "lines"))
+            for (i = 0; i < L.n; i++) {
+                const pline *l = &L.v[i];
+                fprintf(stderr, "p%zu %7.2f %7.2f %7.2f %7.2f s%5.2f b%d i%d m%d f%d mk%d [%.*s]\n", l->page, l->x0, l->y0,
+                        l->x1, l->y1, l->size, l->bold, l->italic, l->mono, l->furniture, l->marker, (int)l->n,
+                        L.text.p + l->off);
+            }
+        if (e && !strcmp(e, "lines"))
+            for (i = 0; i < L.nimg; i++)
+                fprintf(stderr, "p%zu %7.2f %7.2f %7.2f %7.2f IMAGE\n", L.img_page[i], L.img[i][0], L.img[i][1], L.img[i][2],
+                        L.img[i][3]);
+    }
     for (i = 1; i <= pages.n; i++)
         if (page_layout(&L, &P, i)) {
             rc = ux_fail(err, UX_E_NOMEM, 0, "pdf: out of memory");

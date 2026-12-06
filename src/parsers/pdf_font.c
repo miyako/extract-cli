@@ -417,7 +417,9 @@ static void load_descriptor(pdf *p, pdf_font *f, pdf_obj *fd, const char *base)
                 contains_ci(base, "oblique");
     f->bold = (flags & (1 << 18)) != 0 || weight >= 600 || contains_ci(base, "bold") ||
               contains_ci(base, "black") || contains_ci(base, "heavy") || contains_ci(base, "semibold") ||
-              contains_ci(base, "demi") || contains_ci(base, ",bd") || contains_ci(base, "-bd");
+              contains_ci(base, "demi") || contains_ci(base, ",bd") || contains_ci(base, "-bd") ||
+              contains_ci(base, "-medi") || contains_ci(base, "-md") || contains_ci(base, "cmbx") ||
+              contains_ci(base, "cmb10") || contains_ci(base, "-sb") || contains_ci(base, "-hv");
 }
 
 static void load_simple(pdf *p, pdf_font *f, pdf_obj *d, const char *base)
