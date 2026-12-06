@@ -37,9 +37,14 @@ static void decode(ux_buf *out, const char *s, size_t n)
 {
     size_t i = 0, run = 0;
     while (i < n) {
-        if (s[i] != '&') { i++; run++; continue; }
+        if (s[i] != '&' && s[i] != '\r') { i++; run++; continue; }
         if (run) ux_buf_put(out, s + i - run, run);
         run = 0;
+        if (s[i] == '\r') { /* XML end-of-line handling: CR LF and CR become LF */
+            if (!(i + 1 < n && s[i + 1] == '\n')) ux_buf_putc(out, '\n');
+            i++;
+            continue;
+        }
         {
             size_t j = i + 1;
             while (j < n && j - i < 12 && s[j] != ';') j++;

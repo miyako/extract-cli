@@ -1095,94 +1095,16 @@ static void xl_read_styles(xl_ctx *c, const char *path)
     ux_buf_free(&v2);
 }
 
-/* 0 = not a date, 1 = date, 2 = time, 3 = date and time */
-static int fmt_kind_code(const char *code)
-{
-    int date = 0, time = 0;
-    const char *s = code;
-    if (!code) return 0;
-    while (*s) {
-        if (*s == '"') { s++; while (*s && *s != '"') s++; if (*s) s++; continue; }
-        if (*s == '\\' || *s == '_' || *s == '*') { s++; if (*s) s++; continue; }
-        if (*s == '[') {
-            /* [h], [mm], [ss] are elapsed time; [Red], [$-409] etc. are not */
-            if ((s[1] | 0x20) == 'h' || (s[1] | 0x20) == 's') time = 1;
-            while (*s && *s != ']') s++;
-            if (*s) s++;
-            continue;
-        }
-        if (*s == ';') break; /* the first section decides */
-        switch (*s | 0x20) {
-        case 'y': case 'd': date = 1; break;
-        case 'h': case 's': time = 1; break;
-        case 'g': case 'e': break;
-        default: break;
-        }
-        s++;
-    }
-    return (date ? 1 : 0) | (time ? 2 : 0);
-}
-
-int ux_xlsx_fmt_kind(int id, const char *code)
-{
-    if (code) return fmt_kind_code(code);
-    if ((id >= 14 && id <= 17) || (id >= 27 && id <= 31) || (id >= 34 && id <= 36) || (id >= 50 && id <= 58)) return 1;
-    if ((id >= 18 && id <= 21) || (id >= 32 && id <= 33) || (id >= 45 && id <= 47)) return 2;
-    if (id == 22) return 3;
-    return 0;
-}
-
-static int xl_fmt_kind(const xl_ctx *c, long xf)
+/* the number format code of a cellXfs entry */
+static const char *xl_fmt_code(const xl_ctx *c, long xf)
 {
     int id;
     size_t i;
-    if (xf < 0 || (size_t)xf >= c->n_xf) return 0;
+    if (xf < 0 || (size_t)xf >= c->n_xf) return "General";
     id = c->xf_fmt[xf];
     for (i = 0; i < c->n_fmt; i++)
-        if (c->fmt_ids[i] == id) return ux_xlsx_fmt_kind(id, c->fmt_codes[i]);
-    return ux_xlsx_fmt_kind(id, NULL);
-}
-
-/* Excel serial date to text. kind: 1 date, 2 time, 3 both. */
-void ux_excel_date(char *out, size_t cap, double serial, int kind, int date1904)
-{
-    long days;
-    double frac;
-    long secs;
-    long z, era, doe, yoe, y, doy, mp, d, m;
-    if (serial < 0 || serial > 2958465.0) { snprintf(out, cap, "%.15g", serial); return; }
-    days = (long)floor(serial);
-    frac = serial - (double)days;
-    secs = (long)floor(frac * 86400.0 + 0.5);
-    if (secs >= 86400) { secs -= 86400; days++; }
-    if (date1904) days += 1462;
-    else if (days < 60) days += 1; /* 1900 leap-year bug: serial 60 is 1900-02-29 */
-    /* days since 1899-12-30 -> civil date (H. Hinnant's algorithm) */
-    z = days - 25569 + 719468; /* 25569 = 1970-01-01 */
-    era = (z >= 0 ? z : z - 146096) / 146097;
-    doe = z - era * 146097;
-    yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-    y = yoe + era * 400;
-    doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    mp = (5 * doy + 2) / 153;
-    d = doy - (153 * mp + 2) / 5 + 1;
-    m = mp < 10 ? mp + 3 : mp - 9;
-    if (m <= 2) y++;
-    if (!date1904 && serial >= 60 && serial < 61) { y = 1900; m = 2; d = 29; }
-    if (kind == 2 || (kind != 1 && serial < 1 && !date1904))
-        snprintf(out, cap, "%02ld:%02ld:%02ld", secs / 3600, secs / 60 % 60, secs % 60);
-    else if (kind == 1 || (secs == 0 && kind != 3))
-        snprintf(out, cap, "%04ld-%02ld-%02ld", y, m, d);
-    else
-        snprintf(out, cap, "%04ld-%02ld-%02ld %02ld:%02ld:%02ld", y, m, d, secs / 3600, secs / 60 % 60, secs % 60);
-}
-
-/* Shortest round-trip-ish rendering: 15 significant digits like Excel. */
-void ux_format_number(char *out, size_t cap, double v)
-{
-    if (v == floor(v) && fabs(v) < 1e15) snprintf(out, cap, "%.0f", v);
-    else snprintf(out, cap, "%.15g", v);
-    if (!strcmp(out, "-0")) snprintf(out, cap, "0");
+        if (c->fmt_ids[i] == id && c->fmt_codes[i]) return c->fmt_codes[i];
+    return ux_excel_builtin_format(id);
 }
 
 static int col_from_ref(const char *r, size_t *col, size_t *row)
@@ -1198,109 +1120,178 @@ static int col_from_ref(const char *r, size_t *col, size_t *row)
     return 1;
 }
 
-typedef struct {
-    size_t r0, c0, r1, c1;
-} xl_merge;
+typedef ux_range xl_merge;
 
-/* Emit each connected region of non-empty cells (4-neighbourhood) as its
- * own table, in reading order, like docling's spreadsheet backend: a title
- * cell above a table, or two tables side by side, come out separately. */
-typedef struct {
-    size_t r0, c0, r1, c1;
-} xl_box;
-
-int ux_emit_regions(ux_doc *d, const ux_str *cells, size_t rows, size_t cols, size_t stride)
+/* str.strip() leaves something */
+static int xl_blank(ux_str t)
 {
-    unsigned char *seen;
-    size_t *stack, r, c, k, nb = 0, capb = 16;
-    xl_box *boxes;
-    int changed;
-    if (!rows || !cols) return 0;
-    if (rows > ((size_t)-1) / cols) return UX_E_NOMEM;
-    seen = (unsigned char *)calloc(rows * cols, 1);
-    stack = (size_t *)malloc(rows * cols * sizeof(size_t));
-    boxes = (xl_box *)malloc(capb * sizeof(xl_box));
-    if (!seen || !stack || !boxes) { free(seen); free(stack); free(boxes); return UX_E_NOMEM; }
-#define FILLED(rr, cc) (cells[(rr) * stride + (cc)].n != 0)
+    size_t i = 0;
+    while (i < t.n) {
+        unsigned char ch = (unsigned char)t.p[i];
+        if (ch == ' ' || (ch >= '\t' && ch <= '\r') || (ch >= 0x1c && ch <= 0x1f)) i++;
+        else if (ch == 0xC2 && i + 1 < t.n && (unsigned char)t.p[i + 1] == 0xA0) i += 2;
+        else return 0;
+    }
+    return 1;
+}
+
+#define XL_MERGED_OUTSIDE 1000 /* docling's _MAX_MERGED_CELLS_OUTSIDE_DATA */
+
+int ux_emit_regions(ux_doc *d, const ux_str *cells, size_t rows, size_t cols, size_t stride,
+                    const ux_range *merges, size_t n_merges)
+{
+    size_t vr0 = (size_t)-1, vr1 = 0, vc0 = (size_t)-1, vc1 = 0, R, C, r, c, k, remaining = XL_MERGED_OUTSIDE;
+    ux_range *eff = NULL;
+    size_t n_eff = 0;
+    unsigned char *mask = NULL; /* 1 value, 2 in a merged range; |4 visited by a flood; |8 visited as a start */
+    size_t *queue = NULL;
+    int rc = 0;
     for (r = 0; r < rows; r++)
-        for (c = 0; c < cols; c++) {
-            size_t sp = 0;
-            xl_box b;
-            if (seen[r * cols + c] || !FILLED(r, c)) continue;
-            b.r0 = b.r1 = r;
-            b.c0 = b.c1 = c;
-            seen[r * cols + c] = 1;
-            stack[sp++] = r * cols + c;
-            while (sp) {
-                size_t cur = stack[--sp], rr = cur / cols, cc = cur % cols;
-                size_t nr[4], nc[4];
+        for (c = 0; c < cols; c++)
+            if (cells[r * stride + c].n) {
+                if (r < vr0) vr0 = r;
+                if (r > vr1) vr1 = r;
+                if (c < vc0) vc0 = c;
+                if (c > vc1) vc1 = c;
+            }
+    if (vr0 == (size_t)-1) return 0;
+    R = vr1 + 1;
+    C = vc1 + 1;
+    /* the merged ranges, clipped to the cells with values once those outside
+     * pass the budget */
+    if (n_merges) {
+        eff = (ux_range *)malloc(n_merges * sizeof *eff);
+        if (!eff) return UX_E_NOMEM;
+    }
+    for (k = 0; k < n_merges; k++) {
+        ux_range m = merges[k];
+        size_t area, inside = 0, outside;
+        if (m.r1 < m.r0 || m.c1 < m.c0 || m.r1 > 2000000 || m.c1 > 20000) continue;
+        area = (m.r1 - m.r0 + 1) * (m.c1 - m.c0 + 1);
+        if (m.r1 >= vr0 && m.r0 <= vr1 && m.c1 >= vc0 && m.c0 <= vc1)
+            inside = ((m.r1 < vr1 ? m.r1 : vr1) - (m.r0 > vr0 ? m.r0 : vr0) + 1) *
+                     ((m.c1 < vc1 ? m.c1 : vc1) - (m.c0 > vc0 ? m.c0 : vc0) + 1);
+        outside = area - inside;
+        if (outside <= remaining) remaining -= outside;
+        else {
+            if (m.r1 > vr1) m.r1 = vr1 > m.r0 ? vr1 : m.r0;
+            if (m.c1 > vc1) m.c1 = vc1 > m.c0 ? vc1 : m.c0;
+        }
+        eff[n_eff++] = m;
+        if (m.r1 + 1 > R) R = m.r1 + 1;
+        if (m.c1 + 1 > C) C = m.c1 + 1;
+    }
+    if (R > ((size_t)-1) / C / sizeof(size_t)) { free(eff); return UX_E_NOMEM; }
+    mask = (unsigned char *)calloc(R * C, 1);
+    queue = (size_t *)malloc(R * C * sizeof *queue);
+    if (!mask || !queue) { rc = UX_E_NOMEM; goto done; }
+    for (r = 0; r < rows; r++)
+        for (c = 0; c < cols; c++)
+            if (cells[r * stride + c].n) mask[r * C + c] = 1;
+    for (k = 0; k < n_eff; k++)
+        for (r = eff[k].r0; r <= eff[k].r1; r++)
+            for (c = eff[k].c0; c <= eff[k].c1; c++) mask[r * C + c] |= 2;
+    for (r = 0; r < R; r++)
+        for (c = 0; c < C; c++) {
+            size_t qh = 0, qt = 0, r0 = r, r1 = r, c0 = c, c1 = c, h, w, rr, cc, top, nrows;
+            ux_block *b;
+            size_t *span;
+            unsigned char *shadow;
+            int title = 0;
+            if (!(mask[r * C + c] & 1) || (mask[r * C + c] & 8)) continue;
+            /* flood fill over values and merged cells (4-neighbourhood) */
+            mask[r * C + c] |= 4;
+            queue[qt++] = r * C + c;
+            while (qh < qt) {
+                size_t cur = queue[qh++], y = cur / C, x = cur % C, ny[4], nx[4];
                 int m = 0, q;
-                if (rr < b.r0) b.r0 = rr;
-                if (rr > b.r1) b.r1 = rr;
-                if (cc < b.c0) b.c0 = cc;
-                if (cc > b.c1) b.c1 = cc;
-                if (rr > 0) { nr[m] = rr - 1; nc[m++] = cc; }
-                if (rr + 1 < rows) { nr[m] = rr + 1; nc[m++] = cc; }
-                if (cc > 0) { nr[m] = rr; nc[m++] = cc - 1; }
-                if (cc + 1 < cols) { nr[m] = rr; nc[m++] = cc + 1; }
+                if (y < r0) r0 = y;
+                if (y > r1) r1 = y;
+                if (x < c0) c0 = x;
+                if (x > c1) c1 = x;
+                if (x + 1 < C) { ny[m] = y; nx[m++] = x + 1; }
+                if (x > 0) { ny[m] = y; nx[m++] = x - 1; }
+                if (y + 1 < R) { ny[m] = y + 1; nx[m++] = x; }
+                if (y > 0) { ny[m] = y - 1; nx[m++] = x; }
                 for (q = 0; q < m; q++) {
-                    size_t id = nr[q] * cols + nc[q];
-                    if (!seen[id] && FILLED(nr[q], nc[q])) {
-                        seen[id] = 1;
-                        stack[sp++] = id;
+                    size_t id = ny[q] * C + nx[q];
+                    if ((mask[id] & 3) && !(mask[id] & 4)) {
+                        mask[id] |= 4;
+                        queue[qt++] = id;
                     }
                 }
             }
-            if (nb == capb) {
-                xl_box *nbx = (xl_box *)realloc(boxes, capb * 2 * sizeof(xl_box));
-                if (!nbx) { free(seen); free(stack); free(boxes); return UX_E_NOMEM; }
-                boxes = nbx;
-                capb *= 2;
-            }
-            boxes[nb++] = b;
-        }
-#undef FILLED
-    free(seen);
-    free(stack);
-    /* merge overlapping bounding boxes (L-shaped or interleaved regions) */
-    do {
-        size_t i, j;
-        changed = 0;
-        for (i = 0; i < nb && !changed; i++)
-            for (j = i + 1; j < nb; j++) {
-                xl_box *a = &boxes[i], *b2 = &boxes[j];
-                if (a->r0 <= b2->r1 && b2->r0 <= a->r1 && a->c0 <= b2->c1 && b2->c0 <= a->c1) {
-                    if (b2->r0 < a->r0) a->r0 = b2->r0;
-                    if (b2->r1 > a->r1) a->r1 = b2->r1;
-                    if (b2->c0 < a->c0) a->c0 = b2->c0;
-                    if (b2->c1 > a->c1) a->c1 = b2->c1;
-                    boxes[j] = boxes[--nb];
-                    changed = 1;
-                    break;
+            for (k = 0; k < qt; k++) mask[queue[k]] &= (unsigned char)~4;
+            /* every value inside the box belongs to this table */
+            for (rr = r0; rr <= r1; rr++)
+                for (cc = c0; cc <= c1; cc++) mask[rr * C + cc] |= 8;
+            h = r1 - r0 + 1;
+            w = c1 - c0 + 1;
+            span = (size_t *)calloc(h * w * 2, sizeof *span);
+            shadow = (unsigned char *)calloc(h * w, 1);
+            if (!span || !shadow) { free(span); free(shadow); rc = UX_E_NOMEM; goto done; }
+            for (k = 0; k < h * w; k++) span[2 * k] = span[2 * k + 1] = 1;
+            for (k = 0; k < n_eff; k++) {
+                const ux_range *m = &eff[k];
+                size_t k2;
+                int first = 1;
+                for (k2 = 0; k2 < k; k2++)
+                    if (eff[k2].r0 == m->r0 && eff[k2].c0 == m->c0) first = 0;
+                if (m->r1 < r0 || m->r0 > r1 || m->c1 < c0 || m->c0 > c1) continue;
+                for (rr = m->r0 > r0 ? m->r0 : r0; rr <= m->r1 && rr <= r1; rr++)
+                    for (cc = m->c0 > c0 ? m->c0 : c0; cc <= m->c1 && cc <= c1; cc++)
+                        if (rr != m->r0 || cc != m->c0) shadow[(rr - r0) * w + cc - c0] = 1;
+                if (first && m->r0 >= r0 && m->c0 >= c0) {
+                    size_t i = (m->r0 - r0) * w + m->c0 - c0;
+                    span[2 * i] = (m->r1 < r1 ? m->r1 : r1) - m->r0 + 1;
+                    span[2 * i + 1] = (m->c1 < c1 ? m->c1 : c1) - m->c0 + 1;
                 }
             }
-    } while (changed);
-    /* reading order: top row, then left column (insertion sort; few boxes) */
-    for (k = 1; k < nb; k++) {
-        xl_box t = boxes[k];
-        size_t j = k;
-        while (j > 0 && (boxes[j - 1].r0 > t.r0 || (boxes[j - 1].r0 == t.r0 && boxes[j - 1].c0 > t.c0))) {
-            boxes[j] = boxes[j - 1];
-            j--;
+#define TXT(y, x) ((y) + r0 < rows && (x) + c0 < cols && !shadow[(y) * w + (x)] ? cells[((y) + r0) * stride + (x) + c0] : empty)
+            {
+                static const ux_str empty = {"", 0};
+                /* docling's _split_leading_section_label */
+                if (h >= 2 && w >= 2) {
+                    size_t n_text = 0, at = 0, n_hdr = 0;
+                    for (cc = 0; cc < w; cc++)
+                        if (!shadow[cc] && !xl_blank(TXT(0, cc))) { n_text++; at = cc; }
+                    if (n_text == 1 && at == 0 && span[0] == 1 && span[1] > 1 && span[1] <= w) {
+                        for (cc = 0; cc < w; cc++)
+                            if (!shadow[w + cc] && !xl_blank(TXT(1, cc)) && span[2 * (w + cc) + 1] == 1) n_hdr++;
+                        title = n_hdr >= 2;
+                    }
+                }
+                if (title) {
+                    ux_str t = TXT(0, 0);
+                    if (!ux_doc_add_text(d, UX_PARAGRAPH, 0, t.p, t.n)) { free(span); free(shadow); rc = UX_E_NOMEM; goto done; }
+                }
+                top = title ? 1 : 0;
+                nrows = h - top;
+                b = ux_doc_new_block(d, UX_TABLE);
+                if (!b || !ux_doc_table_alloc(b, d, nrows, w)) { free(span); free(shadow); rc = UX_E_NOMEM; goto done; }
+                for (rr = top; rr < h; rr++)
+                    for (cc = 0; cc < w; cc++) {
+                        size_t i = rr * w + cc, y, x;
+                        ux_str t;
+                        if (shadow[i]) continue;
+                        t = TXT(rr, cc);
+                        /* the grid repeats a merged cell over its (clipped) span */
+                        for (y = rr; y < rr + span[2 * i] && y < h; y++)
+                            for (x = cc; x < cc + span[2 * i + 1] && x < w; x++)
+                                b->cells[(y - top) * w + x] = t;
+                    }
+            }
+#undef TXT
+            free(span);
+            free(shadow);
+            b->header_rows = 1;
+            ux_doc_push(d, b);
         }
-        boxes[j] = t;
-    }
-    for (k = 0; k < nb; k++) {
-        size_t h = boxes[k].r1 - boxes[k].r0 + 1, w = boxes[k].c1 - boxes[k].c0 + 1;
-        ux_block *b = ux_doc_new_block(d, UX_TABLE);
-        if (!b || !ux_doc_table_alloc(b, d, h, w)) { free(boxes); return UX_E_NOMEM; }
-        for (r = 0; r < h; r++)
-            for (c = 0; c < w; c++) b->cells[r * w + c] = cells[(boxes[k].r0 + r) * stride + boxes[k].c0 + c];
-        b->header_rows = 1;
-        ux_doc_push(d, b);
-    }
-    free(boxes);
-    return 0;
+done:
+    free(eff);
+    free(mask);
+    free(queue);
+    return rc;
 }
 
 #define XL_MAX_CELLS ((size_t)4000000)
@@ -1312,7 +1303,7 @@ static int xl_sheet(xl_ctx *c, const char *name, const char *path)
     ux_buf b, v, val, tval;
     ux_xml x;
     int ev, rc = 0, in_v = 0, in_t = 0, in_rph = 0, in_c = 0, in_is = 0;
-    size_t row = 0, col = 0, cells = 0, k;
+    size_t row = 0, col = 0, cells = 0;
     long xf = 0;
     char ctype[16] = "";
     ox_grid g;
@@ -1371,7 +1362,7 @@ static int xl_sheet(xl_ctx *c, const char *name, const char *path)
             else if (ux_xml_is(&x, "rPh")) in_rph = 0;
             else if (ux_xml_is(&x, "is")) in_is = 0;
             else if (ux_xml_is(&x, "c") && in_c) {
-                char num[64];
+                char num[128];
                 const char *s = NULL;
                 size_t sn = 0;
                 ux_str str = {"", 0};
@@ -1382,31 +1373,20 @@ static int xl_sheet(xl_ctx *c, const char *name, const char *path)
                 } else if (!strcmp(ctype, "inlineStr")) {
                     s = tval.p; sn = tval.n;
                 } else if (!strcmp(ctype, "b")) {
-                    s = val.n && val.p[0] == '1' ? "TRUE" : "FALSE"; sn = strlen(s);
+                    s = val.n && val.p[0] == '1' ? "True" : "False"; sn = strlen(s); /* str(bool) */
                     if (!val.n) s = NULL;
                 } else if (!strcmp(ctype, "str") || !strcmp(ctype, "e") || !strcmp(ctype, "d")) {
                     s = val.p; sn = val.n;
                 } else if (val.n) {
                     char *end;
                     double dv = strtod(val.p, &end);
-                    int kind = xl_fmt_kind(c, xf);
                     if (end != val.p) {
-                        if (kind) ux_excel_date(num, sizeof num, dv, kind, c->date1904);
-                        else ux_format_number(num, sizeof num, dv);
+                        ux_excel_value(num, sizeof num, val.p, val.n, dv, xl_fmt_code(c, xf), c->date1904);
                         s = num; sn = strlen(num);
                     } else { s = val.p; sn = val.n; }
                 }
-                if (s && sn) {
-                    while (sn && ux_is_space((unsigned char)*s)) { s++; sn--; }
-                    while (sn && ux_is_space((unsigned char)s[sn - 1])) sn--;
-                    if (sn) str = ux_doc_str(d, s, sn);
-                } else if (str.n) { /* shared string: trim in place of a copy */
-                    const char *q = str.p;
-                    size_t qn = str.n;
-                    while (qn && ux_is_space((unsigned char)*q)) { q++; qn--; }
-                    while (qn && ux_is_space((unsigned char)q[qn - 1])) qn--;
-                    if (qn != str.n) str = ux_doc_str(d, q, qn);
-                }
+                /* docling keeps the value as it is, white space and all */
+                if (s && sn) str = ux_doc_str(d, s, sn);
                 if (str.n) {
                     if (++cells > XL_MAX_CELLS) {
                         ux_doc_warn(d, UX_E_CAP, 0, "xlsx: sheet %s truncated at %zu cells", name, XL_MAX_CELLS);
@@ -1424,17 +1404,10 @@ static int xl_sheet(xl_ctx *c, const char *name, const char *path)
     ux_buf_free(&val);
     ux_buf_free(&tval);
     if (rc || !cells) return rc;
-    /* merged ranges repeat the top-left value, as docling's grid does */
-    for (k = 0; k < n_merges; k++) {
-        ux_str s = grid_get(&g, merges[k].r0, merges[k].c0);
-        size_t rr, cc;
-        if (!s.n || (merges[k].r1 - merges[k].r0 + 1) * (merges[k].c1 - merges[k].c0 + 1) > 100000) continue;
-        for (rr = merges[k].r0; rr <= merges[k].r1 && rr < g.rows; rr++)
-            for (cc = merges[k].c0; cc <= merges[k].c1 && cc < g.cols; cc++)
-                g.cells[rr * g.cap_cols + cc] = s;
-    }
-    if (name && *name) ux_doc_add_text(d, UX_HEADING, 2, name, strlen(name));
-    return ux_emit_regions(d, g.cells, g.rows, g.cols, g.cap_cols);
+    /* docling: a "sheet" group named after the sheet */
+    if (!ux_doc_add_text(d, UX_SECTION, UX_SECTION_SHEET, name ? name : "", name ? strlen(name) : 0))
+        return UX_E_NOMEM;
+    return ux_emit_regions(d, g.cells, g.rows, g.cols, g.cap_cols, merges, n_merges);
 }
 
 int ux_parse_xlsx(const uint8_t *data, size_t len, const ux_parse_opts *o, ux_doc *doc, ux_err *err)

@@ -36,7 +36,10 @@ static void write_common(ux_jw *w, const ux_tree *t, size_t id)
     ux_jw_key(w, "children");
     write_ref_list(w, t, nd->children, nd->n_children);
     ux_jw_key(w, "content_layer");
-    ux_jw_cstr(w, nd->furniture ? "furniture" : "body");
+    {
+        static const char *const layers[] = {"body", "furniture", "notes", "invisible"};
+        ux_jw_cstr(w, layers[nd->layer >= 0 && nd->layer <= UX_LAYER_INVISIBLE ? nd->layer : 0]);
+    }
 }
 
 /* docling's charspan counts characters (code points) */
@@ -334,7 +337,9 @@ int ux_ser_json(const ux_doc *d, const ux_ser_opts *o, ux_buf *out)
         ux_jw_obj(&w);
         write_common(&w, &t, i);
         ux_jw_key(&w, "name");
-        if (t.nodes[i].rich_cell) { /* docling: rich_cell_group_<tables so far>_<col>_<row> */
+        if (t.nodes[i].section) {
+            ux_jw_str(&w, t.nodes[i].section->text.p, t.nodes[i].section->text.n);
+        } else if (t.nodes[i].rich_cell) { /* docling: rich_cell_group_<tables so far>_<col>_<row> */
             char name[96];
             snprintf(name, sizeof name, "rich_cell_group_%zu_%zu_%zu", t.nodes[t.nodes[i].parent].idx + 1,
                      t.nodes[i].cell_c, t.nodes[i].cell_r);

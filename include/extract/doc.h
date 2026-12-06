@@ -27,8 +27,21 @@ typedef enum {
     UX_CODE,
     UX_QUOTE,
     UX_PAGEBREAK, /* page / slide / sheet boundary                     */
-    UX_PICTURE    /* an image or figure; no text of its own            */
+    UX_PICTURE,   /* an image or figure; no text of its own            */
+    UX_SECTION,   /* starts docling's group for a sheet (level 0) or a slide
+                   * (level 1, "chapter"): text is its name; the blocks up to
+                   * the next section are in it */
+    UX_KIND_COUNT
 } ux_kind;
+
+/* docling's content layers */
+#define UX_LAYER_BODY      0
+#define UX_LAYER_FURNITURE 1 /* page chrome: HTML before the first heading, slide footers */
+#define UX_LAYER_NOTES     2 /* speaker notes, comments */
+#define UX_LAYER_INVISIBLE 3 /* hidden slides, sheets and shapes */
+
+#define UX_SECTION_SHEET 0
+#define UX_SECTION_SLIDE 1
 
 typedef struct {
     size_t page;       /* 1-based page/slide/sheet, 0 = unknown */
@@ -80,7 +93,7 @@ typedef struct ux_block {
      * A merged cell repeats the same chain in every slot it covers. */
     struct ux_block **rich;
     ux_prov  prov;
-    int      furniture;   /* docling's furniture layer: not in md/text/html */
+    int      layer;       /* docling's content layer, UX_LAYER_*: only the body is in md/text/html */
     struct ux_block *next;
 } ux_block;
 

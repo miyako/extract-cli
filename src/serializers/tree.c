@@ -37,7 +37,7 @@ static long new_node(ux_tree *t, ux_node_kind kind, const ux_block *b, long pare
     nd->kind = kind;
     nd->b = b;
     nd->parent = parent;
-    nd->furniture = (b && b->furniture) || (parent >= 0 && t->nodes[parent].furniture);
+    nd->layer = b && b->layer ? b->layer : parent >= 0 ? t->nodes[parent].layer : UX_LAYER_BODY;
     nd->idx = kind == N_TEXT ? t->n_texts++ : kind == N_TABLE ? t->n_tables++ : kind == N_PICTURE ? t->n_pictures++ : t->n_groups++;
     if (parent < 0) {
         if (push_idx(&t->body, &t->n_body, &t->cap_body, id)) return -2;
@@ -94,7 +94,7 @@ static int add_runs(ux_tree *t, const ux_block *b, long parent)
     size_t k;
     if (g < -1) return -1;
     t->nodes[g].inline_group = 1;
-    t->nodes[g].furniture |= b->furniture;
+    if (b->layer) t->nodes[g].layer = b->layer;
     for (k = 0; k < b->n_spans; k++) {
         long r = new_node(t, N_TEXT, b, g);
         if (r < -1) return -1;
@@ -166,6 +166,17 @@ static int build_chain(ux_tree *t, const ux_block *first, long base, int nest)
     for (b = first; b; b = b->next) {
         long id;
         if (b->kind == UX_PAGEBREAK) continue;
+        if (b->kind == UX_SECTION) { /* a sheet or slide: a group for what follows (top level only) */
+            long g;
+            if (nest) continue;
+            g = new_node(t, N_GROUP, NULL, -1);
+            if (g < -1) return -1;
+            t->nodes[g].section = b;
+            if (b->layer) t->nodes[g].layer = b->layer;
+            base = g;
+            depth = -1;
+            continue;
+        }
         if (b->kind != UX_LIST_ITEM) {
             depth = -1;
             if (ux_block_mixed(b) && b->kind != UX_HEADING) { /* a paragraph of runs: the group alone */
@@ -212,7 +223,7 @@ static int build_chain(ux_tree *t, const ux_block *first, long base, int nest)
                 long g = new_node(t, N_GROUP, NULL, parent);
                 if (g < -1) return -1;
                 t->nodes[g].ordered = b->ordered;
-                t->nodes[g].furniture |= b->furniture;
+                if (b->layer) t->nodes[g].layer = b->layer;
                 grp[lv] = g;
                 grp_list[lv] = b->list_id;
                 last_item[lv] = -1;
@@ -252,7 +263,10 @@ void ux_tree_ref(const ux_tree *t, size_t node, char *buf, size_t cap)
 
 const char *ux_tree_label(const ux_node *nd)
 {
-    if (nd->kind == N_GROUP) return nd->inline_group ? "inline" : nd->rich_cell ? "unspecified" : "list"; /* enumerated lives on the items */
+    if (nd->kind == N_GROUP) {
+        if (nd->section) return nd->section->level == UX_SECTION_SLIDE ? "chapter" : "sheet";
+        return nd->inline_group ? "inline" : nd->rich_cell ? "unspecified" : "list";
+    } /* enumerated lives on the items */
     if (nd->span) return (nd->span->fmt & UX_F_CODE) ? "code" : "text";
     if (nd->caption) return "caption";
     if (nd->kind == N_TABLE) return "table";

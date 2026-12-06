@@ -86,7 +86,7 @@ static void write_node(ux_buf *o, const ux_tree *t, size_t id)
     const ux_node *nd = &t->nodes[id];
     const ux_block *b = nd->b;
     size_t r, c;
-    if (nd->furniture) return; /* the body layer only, as in Markdown */
+    if (nd->layer) return; /* the body layer only, as in Markdown */
     if (nd->caption) return;   /* inside its table */
     if (nd->kind == N_GROUP && nd->inline_group) {
         ux_buf_puts(o, "<p>");
@@ -94,7 +94,7 @@ static void write_node(ux_buf *o, const ux_tree *t, size_t id)
         ux_buf_puts(o, "</p>\n");
         return;
     }
-    if (nd->kind == N_GROUP && nd->rich_cell) {
+    if (nd->kind == N_GROUP && (nd->rich_cell || nd->section)) {
         write_children(o, t, nd);
         return;
     }

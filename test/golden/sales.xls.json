@@ -18,63 +18,59 @@
     "self_ref": "#/body",
     "children": [
       {
-        "$ref": "#/texts/0"
+        "$ref": "#/groups/0"
       },
       {
-        "$ref": "#/tables/0"
-      },
-      {
-        "$ref": "#/tables/1"
-      },
-      {
-        "$ref": "#/tables/2"
-      },
-      {
-        "$ref": "#/texts/1"
-      },
-      {
-        "$ref": "#/tables/3"
+        "$ref": "#/groups/1"
       }
     ],
     "content_layer": "body",
     "name": "_root_",
     "label": "unspecified"
   },
-  "groups": [],
-  "texts": [
+  "groups": [
     {
-      "self_ref": "#/texts/0",
+      "self_ref": "#/groups/0",
       "parent": {
         "$ref": "#/body"
       },
-      "children": [],
+      "children": [
+        {
+          "$ref": "#/tables/0"
+        },
+        {
+          "$ref": "#/tables/1"
+        },
+        {
+          "$ref": "#/tables/2"
+        }
+      ],
       "content_layer": "body",
-      "label": "section_header",
-      "prov": [],
-      "orig": "Sales",
-      "text": "Sales",
-      "level": 1
+      "name": "Sales",
+      "label": "sheet"
     },
     {
-      "self_ref": "#/texts/1",
+      "self_ref": "#/groups/1",
       "parent": {
         "$ref": "#/body"
       },
-      "children": [],
+      "children": [
+        {
+          "$ref": "#/tables/3"
+        }
+      ],
       "content_layer": "body",
-      "label": "section_header",
-      "prov": [],
-      "orig": "Notes",
-      "text": "Notes",
-      "level": 1
+      "name": "Notes",
+      "label": "sheet"
     }
   ],
+  "texts": [],
   "pictures": [],
   "tables": [
     {
       "self_ref": "#/tables/0",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/groups/0"
       },
       "children": [],
       "content_layer": "body",
@@ -389,7 +385,7 @@
     {
       "self_ref": "#/tables/1",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/groups/0"
       },
       "children": [],
       "content_layer": "body",
@@ -436,7 +432,7 @@
     {
       "self_ref": "#/tables/2",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/groups/0"
       },
       "children": [],
       "content_layer": "body",
@@ -478,7 +474,7 @@
             "end_row_offset_idx": 1,
             "start_col_offset_idx": 2,
             "end_col_offset_idx": 3,
-            "text": "TRUE",
+            "text": "True",
             "column_header": true,
             "row_header": false,
             "row_section": false
@@ -519,7 +515,7 @@
               "end_row_offset_idx": 1,
               "start_col_offset_idx": 2,
               "end_col_offset_idx": 3,
-              "text": "TRUE",
+              "text": "True",
               "column_header": true,
               "row_header": false,
               "row_section": false
@@ -531,7 +527,7 @@
     {
       "self_ref": "#/tables/3",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/groups/1"
       },
       "children": [],
       "content_layer": "body",

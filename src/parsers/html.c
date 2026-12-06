@@ -110,7 +110,7 @@ static void set_furniture(ux_doc *d, ux_block *from, const ux_block *to)
 {
     ux_block *b = from ? from->next : d->head;
     for (; b; b = b->next) {
-        b->furniture = 1;
+        b->layer = UX_LAYER_FURNITURE;
         if (b == to) break;
     }
 }
@@ -1225,7 +1225,7 @@ int ux_parse_html(const uint8_t *data, size_t len, const ux_parse_opts *o, ux_do
                 if (!b) st.oom = 1;
                 else { /* move it to the front of this document */
                     ux_block *prev = st.start, *p;
-                    b->furniture = 1;
+                    b->layer = UX_LAYER_FURNITURE;
                     if (prev ? prev->next != b : doc->head != b) {
                         for (p = prev ? prev : doc->head; p->next != b; p = p->next)
                             ;

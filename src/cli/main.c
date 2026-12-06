@@ -562,7 +562,7 @@ static int cmd_inspect(const cli_opts *o, int argc, char **argv)
             ux_doc_init(&doc, 0);
             if (ux_parse(data, len, ext, f, &o->popts, &doc, &err) == 0) {
                 ux_block *bl;
-                size_t counts[UX_PAGEBREAK + 1] = {0};
+                size_t counts[UX_KIND_COUNT] = {0};
                 for (bl = doc.head; bl; bl = bl->next) counts[bl->kind]++;
                 ux_jw_key(&w, "charset");
                 ux_jw_cstr(&w, doc.charset);

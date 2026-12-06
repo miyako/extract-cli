@@ -5,11 +5,21 @@
 #include <stddef.h>
 #include "extract/doc.h"
 
-/* Number format kind: 0 number, 1 date, 2 time, 3 date and time. code may
- * be NULL for built-in formats, which are then looked up by id. */
-int  ux_xlsx_fmt_kind(int id, const char *code);
-void ux_excel_date(char *out, size_t cap, double serial, int kind, int date1904);
-void ux_format_number(char *out, size_t cap, double v);
-/* One table per connected region of non-empty cells, in reading order. */
-int  ux_emit_regions(ux_doc *d, const ux_str *cells, size_t rows, size_t cols, size_t stride);
+/* The format code of a built-in number format id ("General" if unknown). */
+const char *ux_excel_builtin_format(int id);
+/* A numeric cell as docling shows it: openpyxl's value under the format
+ * (a datetime, time or timedelta for date formats), then docling's
+ * _format_excel_value. text is the value as stored, which makes it an int
+ * or a float; NULL when there is none (an integral v is then an int). */
+void ux_excel_value(char *out, size_t cap, const char *text, size_t tn, double v, const char *fmt, int date1904);
+/* a merged range, 0-based and inclusive */
+typedef struct {
+    size_t r0, c0, r1, c1;
+} ux_range;
+/* The tables of a sheet as docling finds them: a flood fill from each cell
+ * with a value over the cells with values and the merged ranges, one table
+ * per bounding box. cells hold the values only (merged ranges are applied
+ * here); a merged title row over a header row becomes a text. */
+int  ux_emit_regions(ux_doc *d, const ux_str *cells, size_t rows, size_t cols, size_t stride,
+                     const ux_range *merges, size_t n_merges);
 #endif

@@ -251,7 +251,7 @@ static void flat_text(ux_buf *o, const ux_tree *t, size_t id)
         }                                                   \
         ux_buf_reset(&part);                                \
     } while (0)
-    if (nd->furniture) { ux_buf_free(&part); return; }
+    if (nd->layer) { ux_buf_free(&part); return; }
     if (nd->kind == N_TABLE) {
         const ux_block *b = nd->b;
         size_t r, k;
@@ -301,6 +301,32 @@ static void render_rich_cell(ux_buf *o, const w_ctx *c, const ux_tree *t, size_t
     render_cell(o, &v);
     if (tmp.oom) o->oom = 1;
     ux_buf_free(&tmp);
+}
+
+/* str.strip() on the text of o from `from` on (ASCII white space and U+00A0) */
+static void strip_from(ux_buf *o, size_t from)
+{
+    size_t i = from, n = o->n;
+    for (;;) {
+        if (n > i && (o->p[n - 1] == ' ' || (o->p[n - 1] >= '\t' && o->p[n - 1] <= '\r') || o->p[n - 1] == '\x1c' ||
+                      o->p[n - 1] == '\x1d' || o->p[n - 1] == '\x1e' || o->p[n - 1] == '\x1f'))
+            n--;
+        else if (n >= i + 2 && (unsigned char)o->p[n - 2] == 0xC2 && (unsigned char)o->p[n - 1] == 0xA0)
+            n -= 2;
+        else
+            break;
+    }
+    for (;;) {
+        if (i < n && (o->p[i] == ' ' || (o->p[i] >= '\t' && o->p[i] <= '\r') || (o->p[i] >= '\x1c' && o->p[i] <= '\x1f')))
+            i++;
+        else if (i + 2 <= n && (unsigned char)o->p[i] == 0xC2 && (unsigned char)o->p[i + 1] == 0xA0)
+            i += 2;
+        else
+            break;
+    }
+    if (i > from) memmove(o->p + from, o->p + i, n - i);
+    o->n = from + (n - i);
+    if (o->p) o->p[o->n] = '\0';
 }
 
 static int is_digit(char c) { return c >= '0' && c <= '9'; }
@@ -386,6 +412,7 @@ static void write_table_md(w_ctx *c, const ux_tree *t, size_t id)
             else if (r > 0 && ux_tree_cell_group(t, id, r - 1, k) == g)
                 ux_buf_put(&cells, cells.p + offs[(r - 1) * cols + k], offs[(r - 1) * cols + k + 1] - offs[(r - 1) * cols + k]);
             else render_rich_cell(&cells, c, t, (size_t)g);
+            if (r > 0) strip_from(&cells, offs[r * cols + k]); /* tabulate strips body cells, not headers */
         }
     offs[b->rows * cols] = cells.n;
 #define CELL(rr, kk) (cells.p + offs[(rr) * cols + (kk)])
@@ -444,11 +471,15 @@ static void write_node(w_ctx *c, const ux_tree *t, size_t id, int indent, int fi
     const ux_block *b = nd->b;
     size_t i;
 
-    if (nd->furniture) return; /* docling exports the body layer only */
+    if (nd->layer) return; /* docling exports the body layer only */
     if (nd->caption) return;   /* written with its table */
     if (nd->kind == N_GROUP && nd->inline_group) { /* a paragraph of runs */
         sep_block(c);
         put_item_text(c, t, nd, 0);
+        return;
+    }
+    if (nd->kind == N_GROUP && nd->section) { /* a sheet or slide: its items */
+        for (i = 0; i < nd->n_children; i++) write_node(c, t, nd->children[i], 0, 1);
         return;
     }
     if (nd->kind == N_GROUP) {

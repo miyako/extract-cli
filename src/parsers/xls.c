@@ -54,9 +54,7 @@ typedef struct {
     ux_str s;
 } xls_cell;
 
-typedef struct {
-    size_t r0, r1, c0, c1;
-} xls_merge;
+typedef ux_range xls_merge;
 
 typedef struct {
     ux_doc        *doc;
@@ -271,15 +269,15 @@ static void read_sst(xls_ctx *x, xls_merged *m)
     ux_buf_free(&s);
 }
 
-static int fmt_kind(const xls_ctx *x, unsigned ixfe)
+static const char *fmt_code(const xls_ctx *x, unsigned ixfe)
 {
     int id;
     size_t i;
-    if (ixfe >= x->n_xf) return 0;
+    if (ixfe >= x->n_xf) return "General";
     id = x->xf_fmt[ixfe];
     for (i = 0; i < x->n_fmt; i++)
-        if (x->fmt_id[i] == id) return ux_xlsx_fmt_kind(id, x->fmt_code[i]);
-    return ux_xlsx_fmt_kind(id, NULL);
+        if (x->fmt_id[i] == id && x->fmt_code[i]) return x->fmt_code[i];
+    return ux_excel_builtin_format(id);
 }
 
 static void add_cell(xls_ctx *x, size_t r, size_t c, const char *s, size_t n)
@@ -297,10 +295,8 @@ static void add_cell(xls_ctx *x, size_t r, size_t c, const char *s, size_t n)
 
 static void add_number(xls_ctx *x, size_t r, size_t c, unsigned ixfe, double v)
 {
-    char num[64];
-    int kind = fmt_kind(x, ixfe);
-    if (kind) ux_excel_date(num, sizeof num, v, kind, x->date1904);
-    else ux_format_number(num, sizeof num, v);
+    char num[128];
+    ux_excel_value(num, sizeof num, NULL, 0, v, fmt_code(x, ixfe), x->date1904);
     add_cell(x, r, c, num, strlen(num));
 }
 
@@ -340,7 +336,7 @@ static int cell_cmp(const void *a, const void *b)
 /* Lay the cells of the sheet out in a dense grid and emit its regions. */
 static int emit_sheet(xls_ctx *x, const char *name)
 {
-    size_t rows = 0, cols = 0, i, k;
+    size_t rows = 0, cols = 0, i;
     ux_str *g;
     int rc;
     if (!x->n_cells) return 0;
@@ -357,18 +353,12 @@ static int emit_sheet(xls_ctx *x, const char *name)
     if (!g) return UX_E_NOMEM;
     for (i = 0; i < x->n_cells; i++)
         if (x->cells[i].r < rows) g[x->cells[i].r * cols + x->cells[i].c] = x->cells[i].s;
-    for (k = 0; k < x->n_merges; k++) {
-        const xls_merge *m = &x->merges[k];
-        ux_str s;
-        size_t r, c;
-        if (m->r0 >= rows || m->c0 >= cols) continue;
-        s = g[m->r0 * cols + m->c0];
-        if (!s.n || (m->r1 - m->r0 + 1) * (m->c1 - m->c0 + 1) > 100000) continue;
-        for (r = m->r0; r <= m->r1 && r < rows; r++)
-            for (c = m->c0; c <= m->c1 && c < cols; c++) g[r * cols + c] = s;
+    /* docling: a "sheet" group named after the sheet */
+    if (!ux_doc_add_text(x->doc, UX_SECTION, UX_SECTION_SHEET, name ? name : "", name ? strlen(name) : 0)) {
+        free(g);
+        return UX_E_NOMEM;
     }
-    if (name && *name) ux_doc_add_text(x->doc, UX_HEADING, 2, name, strlen(name));
-    rc = ux_emit_regions(x->doc, g, rows, cols, cols);
+    rc = ux_emit_regions(x->doc, g, rows, cols, cols, x->merges, x->n_merges);
     free(g);
     return rc;
 }
@@ -431,7 +421,7 @@ static size_t read_sheet(xls_ctx *x, size_t pos, const char *name, int *rc)
                 const uint8_t *v = d + 6;
                 if (v[6] == 0xFF && v[7] == 0xFF) {
                     if (v[0] == 0) { want_string = 1; frow = row; fcol = col; }
-                    else if (v[0] == 1) add_cell(x, row, col, v[2] ? "TRUE" : "FALSE", v[2] ? 4 : 5);
+                    else if (v[0] == 1) add_cell(x, row, col, v[2] ? "True" : "False", v[2] ? 4 : 5);
                     else if (v[0] == 2) { const char *e = err_text(v[2]); add_cell(x, row, col, e, strlen(e)); }
                 } else {
                     add_number(x, row, col, rd16(d + 4), rd_double(v));
@@ -464,7 +454,7 @@ static size_t read_sheet(xls_ctx *x, size_t pos, const char *name, int *rc)
             break;
         case R_BOOLERR:
             if (l >= 8) {
-                const char *e = d[7] ? err_text(d[6]) : (d[6] ? "TRUE" : "FALSE");
+                const char *e = d[7] ? err_text(d[6]) : (d[6] ? "True" : "False");
                 add_cell(x, rd16(d), rd16(d + 2), e, strlen(e));
             }
             break;
