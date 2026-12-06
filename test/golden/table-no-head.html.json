@@ -24,9 +24,6 @@
         "$ref": "#/tables/0"
       },
       {
-        "$ref": "#/texts/1"
-      },
-      {
         "$ref": "#/texts/2"
       },
       {
@@ -36,10 +33,13 @@
         "$ref": "#/texts/4"
       },
       {
-        "$ref": "#/groups/0"
+        "$ref": "#/texts/5"
       },
       {
-        "$ref": "#/groups/1"
+        "$ref": "#/groups/2"
+      },
+      {
+        "$ref": "#/groups/3"
       }
     ],
     "content_layer": "body",
@@ -50,17 +50,45 @@
     {
       "self_ref": "#/groups/0",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/tables/0"
       },
       "children": [
         {
-          "$ref": "#/texts/5"
-        },
+          "$ref": "#/texts/1"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_1_1_1",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/1",
+      "parent": {
+        "$ref": "#/tables/0"
+      },
+      "children": [
+        {
+          "$ref": "#/tables/1"
+        }
+      ],
+      "content_layer": "body",
+      "name": "rich_cell_group_1_0_2",
+      "label": "unspecified"
+    },
+    {
+      "self_ref": "#/groups/2",
+      "parent": {
+        "$ref": "#/body"
+      },
+      "children": [
         {
           "$ref": "#/texts/6"
         },
         {
           "$ref": "#/texts/7"
+        },
+        {
+          "$ref": "#/texts/8"
         }
       ],
       "content_layer": "body",
@@ -68,16 +96,16 @@
       "label": "inline"
     },
     {
-      "self_ref": "#/groups/1",
+      "self_ref": "#/groups/3",
       "parent": {
         "$ref": "#/body"
       },
       "children": [
         {
-          "$ref": "#/texts/8"
+          "$ref": "#/texts/9"
         },
         {
-          "$ref": "#/texts/9"
+          "$ref": "#/texts/10"
         }
       ],
       "content_layer": "body",
@@ -102,6 +130,18 @@
     {
       "self_ref": "#/texts/1",
       "parent": {
+        "$ref": "#/groups/0"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "2\n3",
+      "text": "2\n3"
+    },
+    {
+      "self_ref": "#/texts/2",
+      "parent": {
         "$ref": "#/body"
       },
       "children": [],
@@ -113,7 +153,7 @@
       "level": 2
     },
     {
-      "self_ref": "#/texts/2",
+      "self_ref": "#/texts/3",
       "parent": {
         "$ref": "#/body"
       },
@@ -125,7 +165,7 @@
       "text": "Term"
     },
     {
-      "self_ref": "#/texts/3",
+      "self_ref": "#/texts/4",
       "parent": {
         "$ref": "#/body"
       },
@@ -137,7 +177,7 @@
       "text": "Meaning of the term"
     },
     {
-      "self_ref": "#/texts/4",
+      "self_ref": "#/texts/5",
       "parent": {
         "$ref": "#/body"
       },
@@ -149,9 +189,9 @@
       "text": "Unclosed paragraph"
     },
     {
-      "self_ref": "#/texts/5",
+      "self_ref": "#/texts/6",
       "parent": {
-        "$ref": "#/groups/0"
+        "$ref": "#/groups/2"
       },
       "children": [],
       "content_layer": "body",
@@ -161,9 +201,9 @@
       "text": "Second "
     },
     {
-      "self_ref": "#/texts/6",
+      "self_ref": "#/texts/7",
       "parent": {
-        "$ref": "#/groups/0"
+        "$ref": "#/groups/2"
       },
       "children": [],
       "content_layer": "body",
@@ -180,9 +220,9 @@
       }
     },
     {
-      "self_ref": "#/texts/7",
+      "self_ref": "#/texts/8",
       "parent": {
-        "$ref": "#/groups/0"
+        "$ref": "#/groups/2"
       },
       "children": [],
       "content_layer": "body",
@@ -192,9 +232,9 @@
       "text": "<not a tag> © &unknown; ©"
     },
     {
-      "self_ref": "#/texts/8",
+      "self_ref": "#/texts/9",
       "parent": {
-        "$ref": "#/groups/1"
+        "$ref": "#/groups/3"
       },
       "children": [],
       "content_layer": "body",
@@ -206,9 +246,9 @@
       "marker": "1."
     },
     {
-      "self_ref": "#/texts/9",
+      "self_ref": "#/texts/10",
       "parent": {
-        "$ref": "#/groups/1"
+        "$ref": "#/groups/3"
       },
       "children": [],
       "content_layer": "body",
@@ -227,7 +267,14 @@
       "parent": {
         "$ref": "#/body"
       },
-      "children": [],
+      "children": [
+        {
+          "$ref": "#/groups/0"
+        },
+        {
+          "$ref": "#/groups/1"
+        }
+      ],
       "content_layer": "body",
       "label": "table",
       "prov": [],
@@ -282,7 +329,11 @@
             "text": "2 3",
             "column_header": false,
             "row_header": false,
-            "row_section": false
+            "row_section": false,
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/0"
+            }
           },
           {
             "row_span": 1,
@@ -294,7 +345,11 @@
             "text": "inner cells",
             "column_header": false,
             "row_header": false,
-            "row_section": false
+            "row_section": false,
+            "fillable": false,
+            "ref": {
+              "$ref": "#/groups/1"
+            }
           },
           {
             "row_span": 1,
@@ -361,7 +416,11 @@
               "text": "2 3",
               "column_header": false,
               "row_header": false,
-              "row_section": false
+              "row_section": false,
+              "fillable": false,
+              "ref": {
+                "$ref": "#/groups/0"
+              }
             }
           ],
           [
@@ -375,7 +434,11 @@
               "text": "inner cells",
               "column_header": false,
               "row_header": false,
-              "row_section": false
+              "row_section": false,
+              "fillable": false,
+              "ref": {
+                "$ref": "#/groups/1"
+              }
             },
             {
               "row_span": 1,
@@ -385,6 +448,77 @@
               "start_col_offset_idx": 1,
               "end_col_offset_idx": 2,
               "text": "x",
+              "column_header": false,
+              "row_header": false,
+              "row_section": false
+            }
+          ]
+        ]
+      }
+    },
+    {
+      "self_ref": "#/tables/1",
+      "parent": {
+        "$ref": "#/groups/1"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "table",
+      "prov": [],
+      "captions": [],
+      "references": [],
+      "footnotes": [],
+      "data": {
+        "table_cells": [
+          {
+            "row_span": 1,
+            "col_span": 1,
+            "start_row_offset_idx": 0,
+            "end_row_offset_idx": 1,
+            "start_col_offset_idx": 0,
+            "end_col_offset_idx": 1,
+            "text": "inner",
+            "column_header": false,
+            "row_header": false,
+            "row_section": false
+          },
+          {
+            "row_span": 1,
+            "col_span": 1,
+            "start_row_offset_idx": 0,
+            "end_row_offset_idx": 1,
+            "start_col_offset_idx": 1,
+            "end_col_offset_idx": 2,
+            "text": "cells",
+            "column_header": false,
+            "row_header": false,
+            "row_section": false
+          }
+        ],
+        "num_rows": 1,
+        "num_cols": 2,
+        "grid": [
+          [
+            {
+              "row_span": 1,
+              "col_span": 1,
+              "start_row_offset_idx": 0,
+              "end_row_offset_idx": 1,
+              "start_col_offset_idx": 0,
+              "end_col_offset_idx": 1,
+              "text": "inner",
+              "column_header": false,
+              "row_header": false,
+              "row_section": false
+            },
+            {
+              "row_span": 1,
+              "col_span": 1,
+              "start_row_offset_idx": 0,
+              "end_row_offset_idx": 1,
+              "start_col_offset_idx": 1,
+              "end_col_offset_idx": 2,
+              "text": "cells",
               "column_header": false,
               "row_header": false,
               "row_section": false

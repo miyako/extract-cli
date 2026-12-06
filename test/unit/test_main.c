@@ -423,10 +423,37 @@ static void test_html(void)
     b = nth(&d, 0);
     CHECK(b && b->kind == UX_HEADING && b->level == 2 && !strcmp(b->text.p, "T&C"));
     b = nth(&d, 1);
-    CHECK(b && b->kind == UX_PARAGRAPH && !strcmp(b->text.p, "a b"));
+    CHECK(b && b->kind == UX_PARAGRAPH && !strcmp(b->text.p, "a\nb")); /* <br> breaks the line, as in docling */
     b = nth(&d, 2);
     CHECK(b && b->kind == UX_TABLE && b->rows == 2 && b->cols == 2 && b->header_rows == 1);
     CHECK(b && !strcmp(b->cells[2].p, "w") && !strcmp(b->cells[3].p, "w"));
+    CHECK(b && !b->rich);
+    ux_doc_free(&d);
+
+    /* rich cells: a cell with more than plain text keeps its blocks */
+    CHECK(parse("html", "<table><caption>Cap <b>x</b></caption><tr><td>plain</td><td><b>bold</b></td></tr>"
+                        "<tr><td><ul><li>i1</li><li>i2</li></ul></td>"
+                        "<td>t<table><tr><td>n1</td><td><i>n2</i></td></tr></table></td></tr></table><p>after</p>",
+                &d) == 0);
+    b = nth(&d, 0);
+    CHECK(b && b->kind == UX_TABLE && b->rows == 2 && b->cols == 2 && b->rich);
+    CHECK(b && !strcmp(b->text.p, "Cap x") && b->n_spans == 0);
+    if (b && b->rich) {
+        const ux_block *c;
+        CHECK(!b->rich[0]);
+        c = b->rich[1];
+        CHECK(c && c->kind == UX_PARAGRAPH && !strcmp(c->text.p, "bold") && c->n_spans == 1 && !c->next);
+        c = b->rich[2];
+        CHECK(c && c->kind == UX_LIST_ITEM && c->next && c->next->kind == UX_LIST_ITEM && !c->next->next);
+        CHECK(!strcmp(b->cells[2].p, "i1 i2"));
+        c = b->rich[3];
+        CHECK(c && c->kind == UX_PARAGRAPH && c->next && c->next->kind == UX_TABLE && c->next->rich &&
+              c->next->rich[1] && !c->next->rich[0]);
+        CHECK(!strcmp(b->cells[3].p, "t n1 n2"));
+    }
+    b = nth(&d, 1);
+    CHECK(b && b->kind == UX_PARAGRAPH && !strcmp(b->text.p, "after") && !b->next);
+    CHECK(d.n_blocks == 2);
     ux_doc_free(&d);
 }
 

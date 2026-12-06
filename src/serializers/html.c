@@ -87,10 +87,15 @@ static void write_node(ux_buf *o, const ux_tree *t, size_t id)
     const ux_block *b = nd->b;
     size_t r, c;
     if (nd->furniture) return; /* the body layer only, as in Markdown */
+    if (nd->caption) return;   /* inside its table */
     if (nd->kind == N_GROUP && nd->inline_group) {
         ux_buf_puts(o, "<p>");
         put_text(o, t, nd);
         ux_buf_puts(o, "</p>\n");
+        return;
+    }
+    if (nd->kind == N_GROUP && nd->rich_cell) {
+        write_children(o, t, nd);
         return;
     }
     if (nd->kind == N_GROUP) {
@@ -101,6 +106,12 @@ static void write_node(ux_buf *o, const ux_tree *t, size_t id)
     }
     if (nd->kind == N_TABLE) {
         ux_buf_puts(o, "<table>\n");
+        if (nd->cap_node) {
+            const ux_node *cn = &t->nodes[nd->cap_node - 1];
+            ux_buf_puts(o, "<caption>");
+            put_run(o, b->text, ux_node_fmt(cn), ux_node_href(cn));
+            ux_buf_puts(o, "</caption>\n");
+        }
         for (r = 0; r < b->rows; r++) {
             const char *cell = r < b->header_rows ? "th" : "td";
             if (r == 0 && b->header_rows) ux_buf_puts(o, "<thead>\n");
@@ -108,8 +119,10 @@ static void write_node(ux_buf *o, const ux_tree *t, size_t id)
             ux_buf_puts(o, "<tr>");
             for (c = 0; c < b->cols; c++) {
                 const ux_str *s = &b->cells[r * b->cols + c];
+                long g = ux_tree_cell_group(t, id, r, c);
                 ux_buf_printf(o, "<%s>", cell);
-                esc(o, s->p, s->n);
+                if (g >= 0) write_node(o, t, (size_t)g); /* a rich cell: its items */
+                else esc(o, s->p, s->n);
                 ux_buf_printf(o, "</%s>", cell);
             }
             ux_buf_puts(o, "</tr>\n");

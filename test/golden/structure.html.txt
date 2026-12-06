@@ -1,8 +1,9 @@
 Main & title
 
-Hello world, café 😀 — done
+Hello world, café 😀 - done
 
-loose div text after br
+loose div text
+after br
 
 - one
 - two

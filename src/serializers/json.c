@@ -163,20 +163,41 @@ static void write_text(ux_jw *w, const ux_tree *t, size_t id)
     ux_jw_obj_end(w);
 }
 
-static void write_cell(ux_jw *w, const ux_block *b, size_t r, size_t c)
+/* A slot of the table. A merged rich cell is one cell spanning its slots:
+ * table_cells lists it once (in_grid 0 skips the other slots), the grid
+ * repeats it. */
+static void write_cell(ux_jw *w, const ux_tree *t, size_t id, size_t r, size_t c, int in_grid)
 {
+    const ux_block *b = t->nodes[id].b;
     const ux_str *s = &b->cells[r * b->cols + c];
+    long g = ux_tree_cell_group(t, id, r, c);
+    size_t rs = 1, cs = 1;
+    if (g >= 0) {
+        const ux_node *gn = &t->nodes[g];
+        if (!in_grid && (gn->cell_r != r || gn->cell_c != c)) return;
+        r = gn->cell_r;
+        c = gn->cell_c;
+        rs = gn->cell_rs;
+        cs = gn->cell_cs;
+    }
     ux_jw_obj(w);
-    ux_jw_key(w, "row_span"); ux_jw_int(w, 1);
-    ux_jw_key(w, "col_span"); ux_jw_int(w, 1);
+    ux_jw_key(w, "row_span"); ux_jw_uint(w, rs);
+    ux_jw_key(w, "col_span"); ux_jw_uint(w, cs);
     ux_jw_key(w, "start_row_offset_idx"); ux_jw_uint(w, r);
-    ux_jw_key(w, "end_row_offset_idx"); ux_jw_uint(w, r + 1);
+    ux_jw_key(w, "end_row_offset_idx"); ux_jw_uint(w, r + rs);
     ux_jw_key(w, "start_col_offset_idx"); ux_jw_uint(w, c);
-    ux_jw_key(w, "end_col_offset_idx"); ux_jw_uint(w, c + 1);
+    ux_jw_key(w, "end_col_offset_idx"); ux_jw_uint(w, c + cs);
     ux_jw_key(w, "text"); ux_jw_str(w, s->p, s->n);
     ux_jw_key(w, "column_header"); ux_jw_bool(w, r < b->header_rows);
     ux_jw_key(w, "row_header"); ux_jw_bool(w, 0);
     ux_jw_key(w, "row_section"); ux_jw_bool(w, 0);
+    if (g >= 0) { /* docling's RichTableCell: the cell's items are in a group */
+        char ref[48];
+        ux_jw_key(w, "fillable"); ux_jw_bool(w, 0);
+        ux_tree_ref(t, (size_t)g, ref, sizeof ref);
+        ux_jw_key(w, "ref");
+        ux_jw_ref(w, ref);
+    }
     ux_jw_obj_end(w);
 }
 
@@ -191,6 +212,11 @@ static void write_table(ux_jw *w, const ux_tree *t, size_t id)
     write_prov(w, b, 0);
     ux_jw_key(w, "captions");
     ux_jw_arr(w);
+    if (t->nodes[id].cap_node) {
+        char ref[48];
+        ux_tree_ref(t, t->nodes[id].cap_node - 1, ref, sizeof ref);
+        ux_jw_ref(w, ref);
+    }
     ux_jw_arr_end(w);
     ux_jw_key(w, "references");
     ux_jw_arr(w);
@@ -203,7 +229,7 @@ static void write_table(ux_jw *w, const ux_tree *t, size_t id)
     ux_jw_key(w, "table_cells");
     ux_jw_arr(w);
     for (r = 0; r < b->rows; r++)
-        for (c = 0; c < b->cols; c++) write_cell(w, b, r, c);
+        for (c = 0; c < b->cols; c++) write_cell(w, t, id, r, c, 0);
     ux_jw_arr_end(w);
     ux_jw_key(w, "num_rows");
     ux_jw_uint(w, b->rows);
@@ -213,7 +239,7 @@ static void write_table(ux_jw *w, const ux_tree *t, size_t id)
     ux_jw_arr(w);
     for (r = 0; r < b->rows; r++) {
         ux_jw_arr(w);
-        for (c = 0; c < b->cols; c++) write_cell(w, b, r, c);
+        for (c = 0; c < b->cols; c++) write_cell(w, t, id, r, c, 1);
         ux_jw_arr_end(w);
     }
     ux_jw_arr_end(w);
@@ -308,7 +334,14 @@ int ux_ser_json(const ux_doc *d, const ux_ser_opts *o, ux_buf *out)
         ux_jw_obj(&w);
         write_common(&w, &t, i);
         ux_jw_key(&w, "name");
-        ux_jw_cstr(&w, t.nodes[i].inline_group ? "group" : "list");
+        if (t.nodes[i].rich_cell) { /* docling: rich_cell_group_<tables so far>_<col>_<row> */
+            char name[96];
+            snprintf(name, sizeof name, "rich_cell_group_%zu_%zu_%zu", t.nodes[t.nodes[i].parent].idx + 1,
+                     t.nodes[i].cell_c, t.nodes[i].cell_r);
+            ux_jw_cstr(&w, name);
+        } else {
+            ux_jw_cstr(&w, t.nodes[i].inline_group ? "group" : "list");
+        }
         ux_jw_key(&w, "label");
         ux_jw_cstr(&w, ux_tree_label(&t.nodes[i]));
         ux_jw_obj_end(&w);

@@ -187,8 +187,8 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": ", café 😀 — done",
-      "text": ", café 😀 — done"
+      "orig": ", café 😀 - done",
+      "text": ", café 😀 - done"
     },
     {
       "self_ref": "#/texts/5",
@@ -199,8 +199,8 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "loose div text after br",
-      "text": "loose div text after br"
+      "orig": "loose div text\nafter br",
+      "text": "loose div text\nafter br"
     },
     {
       "self_ref": "#/texts/6",

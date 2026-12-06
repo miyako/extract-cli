@@ -20,6 +20,7 @@ typedef struct {
     ux_buf  text;     /* cell text, whitespace collapsed later */
     size_t  colspan, rowspan;
     int     header;
+    ux_block *rich;   /* its blocks, when docling makes it a rich cell */
 } h_cell;
 
 typedef struct {
@@ -27,12 +28,34 @@ typedef struct {
     size_t  n, cap;
 } h_row;
 
+#define H_MAX_NEST 8 /* tables in cells in tables...: deeper ones are flattened */
+
+/* the block state outside a cell, while the cell's own blocks are made */
 typedef struct {
+    int       acc_kind, acc_level, in_li, n_lists, quote, fig_depth, in_figcap, fig_captioned, n_links;
+    ux_block *fig_pic;
+    unsigned  fcnt[7];
+} h_outer;
+
+typedef struct h_table {
     h_row  *rows;
     size_t  n, cap;
     int     in_cell;
     int     thead;      /* inside <thead> */
-    size_t  nested;     /* depth of tables nested inside a cell */
+    size_t  nested;     /* depth of tables nested too deep: flattened into the cell */
+    size_t  stray;      /* <table> tags inside the table but outside a cell */
+    int     depth;      /* 0 for an outermost table */
+    struct h_table *parent; /* the table whose cell holds this one */
+    /* the current cell: what docling's _is_rich_table_cell looks at */
+    ux_block *mark;     /* the last block before the cell's own */
+    h_outer   outer;
+    int       n_str;    /* non-blank text nodes */
+    int       fmt_str;  /* ... with formatting or a link */
+    int       n_blk;    /* p/div/li children of the cell */
+    int       blk_depth;/* open p/div/li inside the cell */
+    int       rich;     /* br, img, input, a nested table */
+    int       in_cap;   /* inside its <caption> */
+    ux_rich   caption;  /* its <caption> */
 } h_table;
 
 typedef struct {
@@ -40,6 +63,7 @@ typedef struct {
     ux_buf    acc;       /* inline text of the current block */
     int       acc_kind;  /* UX_PARAGRAPH, UX_HEADING, UX_LIST_ITEM, UX_QUOTE */
     int       acc_level;
+    int       acc_p;     /* acc is the content of a <p> */
     size_t    acc_start;
     int       pre;       /* inside <pre> */
     ux_buf    pre_buf;
@@ -174,6 +198,57 @@ static void push_later(h_state *st)
     st->n_later = 0;
 }
 
+/* docling's <br>: between formatted runs a run boundary (a space); in a
+ * list item consecutive ones are one line break; in a paragraph two or
+ * more start a new paragraph */
+static void line_breaks(h_state *st, ux_block *b)
+{
+    char *t = (char *)b->text.p;
+    size_t i, o, n = b->text.n;
+    if (!memchr(t, '\n', n)) return;
+    if (b->n_spans >= 2) {
+        for (i = 0; i < n; i++)
+            if (t[i] == '\n') t[i] = ' ';
+        return;
+    }
+    if (b->kind == UX_LIST_ITEM) {
+        for (i = o = 0; i < n; i++)
+            if (t[i] != '\n' || !o || t[o - 1] != '\n') t[o++] = t[i];
+        t[o] = '\0';
+        b->text.n = o;
+        if (b->n_spans) b->spans[0].len = o;
+        return;
+    }
+    {   /* paragraphs: split at blank lines */
+        size_t start = 0, end;
+        for (i = 0; i + 1 < n; i++)
+            if (t[i] == '\n' && t[i + 1] == '\n') break;
+        if (i + 1 >= n) return;
+        b->text.n = i;
+        if (b->n_spans) b->spans[0].len = i;
+        start = i;
+        while (start < n) {
+            ux_block *nb;
+            while (start < n && t[start] == '\n') start++;
+            if (start >= n) break;
+            for (end = start; end < n && !(t[end] == '\n' && end + 1 < n && t[end + 1] == '\n'); end++)
+                ;
+            nb = ux_doc_add_text(st->doc, b->kind, b->level, t + start, end - start);
+            if (!nb) { st->oom = 1; return; }
+            if (b->n_spans) {
+                nb->spans = (ux_span *)ux_arena_alloc(&st->doc->arena, sizeof(ux_span));
+                if (!nb->spans) { st->oom = 1; return; }
+                nb->spans[0] = b->spans[0];
+                nb->spans[0].start = 0;
+                nb->spans[0].len = end - start;
+                nb->n_spans = 1;
+            }
+            start = end;
+        }
+        t[b->text.n] = '\0';
+    }
+}
+
 static void emit_acc(h_state *st)
 {
     ux_buf c;
@@ -190,15 +265,23 @@ static void emit_acc(h_state *st)
         return;
     }
     if (st->quote && kind == UX_PARAGRAPH) kind = UX_QUOTE;
-    if (c.n == 0 || !st->n_marks) {
-        b = ux_doc_add_text(st->doc, (ux_kind)kind, st->acc_level, c.p ? c.p : "", c.n);
-    } else { /* formatted runs */
+    if (c.n == 0) {
+        b = ux_doc_add_text(st->doc, (ux_kind)kind, st->acc_level, "", 0);
+    } else { /* <br> is a line break in acc, white space in a heading */
         ux_rich r;
         ux_rich_init(&r);
         acc_rich(st, &r);
         b = ux_doc_add_rich(st->doc, (ux_kind)kind, st->acc_level, &r,
-                            UX_RICH_COLLAPSE | (kind == UX_HEADING ? UX_RICH_UNIFORM : 0));
+                            UX_RICH_COLLAPSE | (kind == UX_HEADING ? UX_RICH_UNIFORM | UX_RICH_FLAT : UX_RICH_KEEP_NL));
         ux_rich_free(&r);
+        if (b) line_breaks(st, b);
+        /* docling: a <p> of code alone is a code item */
+        if (b && kind == UX_PARAGRAPH && st->acc_p && b->n_spans == 1 && (b->spans[0].fmt & UX_F_CODE) &&
+            !b->spans[0].href.n) {
+            b->kind = UX_CODE;
+            b->spans = NULL;
+            b->n_spans = 0;
+        }
     }
     ux_buf_free(&c);
     ux_buf_reset(&st->acc);
@@ -216,24 +299,33 @@ static void emit_acc(h_state *st)
 }
 
 /* Flush pending inline text and start a new block of the given kind. */
+static ux_buf *cell_sink(h_state *st)
+{
+    h_row *r;
+    if (!st->table || !st->table->in_cell || st->in_title) return NULL;
+    r = &st->table->rows[st->table->n - 1];
+    return &r->cells[r->n - 1].text;
+}
+
 static void begin_block(h_state *st, int kind, int level)
 {
-    if (st->table && st->table->in_cell) return; /* blocks inside cells become cell text */
+    ux_buf *cs = cell_sink(st);
+    if (cs) ux_buf_putc(cs, ' '); /* the cell text: blocks apart */
     if (st->acc.n) emit_acc(st);
     else if (st->acc_kind == UX_LIST_ITEM && st->in_li) emit_acc(st);
     st->in_li = 0;
     st->acc_kind = kind;
     st->acc_level = level;
+    st->acc_p = 0;
 }
 
 static void end_block(h_state *st)
 {
-    if (st->table && st->table->in_cell) {
-        ux_buf_putc(&st->table->rows[st->table->n - 1].cells[st->table->rows[st->table->n - 1].n - 1].text, ' ');
-        return;
-    }
+    ux_buf *cs = cell_sink(st);
+    if (cs) ux_buf_putc(cs, ' ');
     if (st->acc.n || (st->acc_kind == UX_LIST_ITEM && st->in_li)) emit_acc(st);
     st->in_li = 0;
+    st->acc_p = 0;
     /* text after a closed block inside an li continues the li? keep simple:
      * it becomes a paragraph (or a quote inside blockquote). */
     st->acc_kind = UX_PARAGRAPH;
@@ -244,11 +336,15 @@ static ux_buf *text_sink(h_state *st)
 {
     if (st->in_title) return &st->title;
     if (st->pre) return &st->pre_buf;
-    if (st->table && st->table->in_cell) {
-        h_row *r = &st->table->rows[st->table->n - 1];
-        return &r->cells[r->n - 1].text;
-    }
     return &st->acc;
+}
+
+/* text for the block being made and, inside a cell, the cell text */
+static void put_raw(h_state *st, const char *s, size_t n)
+{
+    ux_buf *cs = cell_sink(st);
+    ux_buf_put(text_sink(st), s, n);
+    if (cs) ux_buf_put(cs, s, n);
 }
 
 /* ---------- tables ---------- */
@@ -256,13 +352,81 @@ static ux_buf *text_sink(h_state *st)
 static void table_free(h_table *t)
 {
     size_t r, c;
-    if (!t) return;
-    for (r = 0; r < t->n; r++) {
-        for (c = 0; c < t->rows[r].n; c++) ux_buf_free(&t->rows[r].cells[c].text);
-        free(t->rows[r].cells);
+    while (t) {
+        h_table *up = t->parent;
+        ux_rich_free(&t->caption);
+        for (r = 0; r < t->n; r++) {
+            for (c = 0; c < t->rows[r].n; c++) ux_buf_free(&t->rows[r].cells[c].text);
+            free(t->rows[r].cells);
+        }
+        free(t->rows);
+        free(t);
+        t = up;
     }
-    free(t->rows);
-    free(t);
+}
+
+static void handle_tag(h_state *st, const char *name, size_t nn, const char *attrs, size_t an, int closing,
+                       int self_closing);
+
+/* A cell's content is made as blocks, as docling walks a cell: they are
+ * kept as the cell's own when docling would make it a rich cell. */
+static void cell_begin(h_state *st)
+{
+    h_table *t = st->table;
+    h_outer *o = &t->outer;
+    push_later(st);
+    o->acc_kind = st->acc_kind;
+    o->acc_level = st->acc_level;
+    o->in_li = st->in_li;
+    o->n_lists = st->n_lists;
+    o->quote = st->quote;
+    o->fig_depth = st->fig_depth;
+    o->in_figcap = st->in_figcap;
+    o->fig_captioned = st->fig_captioned;
+    o->fig_pic = st->fig_pic;
+    o->n_links = st->n_links;
+    memcpy(o->fcnt, st->fcnt, sizeof o->fcnt);
+    st->acc_kind = UX_PARAGRAPH;
+    st->acc_level = 0;
+    st->in_li = st->n_lists = st->quote = st->fig_depth = st->in_figcap = st->fig_captioned = 0;
+    st->fig_pic = NULL;
+    st->n_links = 0; /* formatting does not reach into a cell (HTML's markers) */
+    memset(st->fcnt, 0, sizeof st->fcnt);
+    acc_clear(st);
+    t->mark = st->doc->tail;
+    t->n_str = t->fmt_str = t->n_blk = t->blk_depth = t->rich = 0;
+}
+
+static void cell_end(h_state *st)
+{
+    h_table *t = st->table;
+    h_outer *o;
+    h_row *r;
+    ux_block *chain;
+    if (!t || !t->in_cell) return;
+    o = &t->outer;
+    if (st->pre) handle_tag(st, "pre", 3, "", 0, 1, 0);
+    end_block(st);
+    push_later(st);
+    ux_rich_reset(&st->fig_cap);
+    chain = ux_doc_cut(st->doc, t->mark);
+    r = &t->rows[t->n - 1];
+    /* docling's _is_rich_table_cell (and a rich cell needs an item) */
+    if (chain && (t->rich || t->n_blk > 1 || t->n_str > 1 || (t->n_str == 1 && t->fmt_str)))
+        r->cells[r->n - 1].rich = chain;
+    st->acc_kind = o->acc_kind;
+    st->acc_level = o->acc_level;
+    st->in_li = o->in_li;
+    st->n_lists = o->n_lists;
+    st->quote = o->quote;
+    st->fig_depth = o->fig_depth;
+    st->in_figcap = o->in_figcap;
+    st->fig_captioned = o->fig_captioned;
+    st->fig_pic = o->fig_pic;
+    st->n_links = o->n_links;
+    memcpy(st->fcnt, o->fcnt, sizeof o->fcnt);
+    acc_clear(st);
+    t->in_cell = 0;
 }
 
 static void table_row(h_state *st)
@@ -278,7 +442,6 @@ static void table_row(h_state *st)
     }
     memset(&t->rows[t->n], 0, sizeof(h_row));
     t->n++;
-    t->in_cell = 0;
 }
 
 static size_t attr_num(const char *v, size_t vn)
@@ -322,8 +485,10 @@ static void table_finish(h_state *st)
     ux_block *b;
     int all_header_row0 = 1;
 
-    st->table = NULL;
     if (!t) return;
+    cell_end(st);
+    st->table = t->parent;
+    t->parent = NULL;
     /* drop empty trailing rows */
     for (r = 0; r < t->n; r++)
         if (t->rows[r].n) rows = r + 1;
@@ -334,6 +499,17 @@ static void table_finish(h_state *st)
     }
     if (cols > H_MAX_COLS) cols = H_MAX_COLS;
     if (!rows || !cols) { table_free(t); return; }
+    {   /* a table in a cell: the outer cell is rich and gets its text */
+        ux_buf *cs = cell_sink(st);
+        if (cs) {
+            st->table->rich = 1;
+            for (r = 0; r < t->n; r++)
+                for (c = 0; c < t->rows[r].n; c++) {
+                    ux_buf_putc(cs, ' ');
+                    ux_buf_put(cs, t->rows[r].cells[c].text.p ? t->rows[r].cells[c].text.p : "", t->rows[r].cells[c].text.n);
+                }
+        }
+    }
     /* rowspans may extend the table */
     {
         size_t extra = rows;
@@ -365,10 +541,15 @@ static void table_finish(h_state *st)
             s = ux_doc_str(st->doc, clean.p ? clean.p : "", clean.n);
             ux_buf_free(&clean);
             if (r == 0 && !cell->header) all_header_row0 = 0;
+            if (cell->rich && !ux_doc_table_rich(b, st->doc)) {
+                st->oom = 1;
+                break;
+            }
             for (dr = 0; dr < cell->rowspan && r + dr < rows; dr++)
                 for (dc = 0; dc < cell->colspan && col + dc < cols; dc++) {
                     occ[(r + dr) * cols + col + dc] = 1;
                     b->cells[(r + dr) * cols + col + dc] = s;
+                    if (cell->rich) b->rich[(r + dr) * cols + col + dc] = cell->rich;
                 }
             col += cell->colspan;
         }
@@ -378,11 +559,20 @@ static void table_finish(h_state *st)
     while (b->rows > 1) {
         int empty = 1;
         for (k = 0; k < cols; k++)
-            if (b->cells[(b->rows - 1) * cols + k].n) { empty = 0; break; }
+            if (b->cells[(b->rows - 1) * cols + k].n || (b->rich && b->rich[(b->rows - 1) * cols + k])) {
+                empty = 0;
+                break;
+            }
         if (!empty) break;
         b->rows--;
     }
     b->header_rows = all_header_row0 ? 1 : 0;
+    if (t->caption.n) { /* br and all: one line, formatting only when it covers it all */
+        size_t k2;
+        for (k2 = 0; k2 < t->caption.n; k2++)
+            if (t->caption.text[k2] == '\n') t->caption.text[k2] = ' ';
+        (void)ux_block_set_rich(st->doc, b, &t->caption, UX_RICH_COLLAPSE | UX_RICH_UNIFORM); /* -1: blank */
+    }
     ux_doc_push(st->doc, b);
     free(occ);
     table_free(t);
@@ -471,10 +661,50 @@ static ux_charset meta_charset(const uint8_t *d, size_t n)
     return UX_CS_UNKNOWN;
 }
 
+/* docling's _clean_unicode on b from `from` on: no-break spaces become
+ * spaces, dashes '-', curly quotes straight ones, invisible marks go */
+static void clean_unicode(ux_buf *b, size_t from)
+{
+    size_t i = from, o = from;
+    unsigned char *p = (unsigned char *)b->p;
+    while (i < b->n) {
+        unsigned c0 = p[i], c1 = i + 1 < b->n ? p[i + 1] : 0, c2 = i + 2 < b->n ? p[i + 2] : 0;
+        const char *rep = NULL;
+        size_t len = 0;
+        if (c0 == 0xC2 && (c1 == 0xA0 || c1 == 0xAD)) {
+            rep = c1 == 0xA0 ? " " : "";
+            len = 2;
+        } else if (c0 == 0xE2 && c1 == 0x80) {
+            len = 3;
+            if (c2 >= 0x8B && c2 <= 0x8D) rep = "";
+            else if (c2 >= 0x90 && c2 <= 0x95) rep = "-";
+            else if (c2 == 0x98 || c2 == 0x99) rep = "'";
+            else if (c2 == 0x9C || c2 == 0x9D) rep = "\"";
+            else if (c2 == 0xA6) rep = "...";
+            else if (c2 == 0xAF) rep = " ";
+        } else if (c0 == 0xE2 && c1 == 0x81 && c2 == 0xA0) {
+            rep = "";
+            len = 3;
+        } else if (c0 == 0xEF && c1 == 0xBB && c2 == 0xBF) {
+            rep = "";
+            len = 3;
+        }
+        if (rep) {
+            size_t k;
+            for (k = 0; rep[k]; k++) p[o++] = (unsigned char)rep[k];
+            i += len;
+        } else {
+            p[o++] = p[i++];
+        }
+    }
+    b->n = o;
+    if (b->p) b->p[o] = '\0';
+}
+
 static void put_text(h_state *st, const char *s, size_t n)
 {
-    ux_buf *sink = text_sink(st);
-    size_t i = 0;
+    ux_buf *sink = text_sink(st), *cs = cell_sink(st);
+    size_t i = 0, n0 = sink->n;
     while (i < n) {
         if (s[i] == '&') {
             size_t k = ux_entity_decode(s + i, n - i, sink);
@@ -482,6 +712,21 @@ static void put_text(h_state *st, const char *s, size_t n)
         }
         ux_buf_putc(sink, s[i]);
         i++;
+    }
+    if (!st->in_title) {
+        clean_unicode(sink, n0);
+        if (!st->pre) /* source line breaks are white space: only <br> breaks a line */
+            for (i = n0; i < sink->n; i++)
+                if (sink->p[i] == '\n' || sink->p[i] == '\r') sink->p[i] = ' ';
+    }
+    if (cs) {
+        h_table *t = st->table;
+        ux_buf_put(cs, sink->p + n0, sink->n - n0);
+        if (!blank(sink->p + n0, sink->n - n0)) { /* one more text node in the cell */
+            t->n_str++;
+            if (cur_fmt(st) || (st->n_links && st->links[(st->n_links > H_MAX_LIST ? H_MAX_LIST : st->n_links) - 1].len))
+                t->fmt_str = 1;
+        }
     }
 }
 
@@ -523,9 +768,20 @@ static void handle_tag(h_state *st, const char *name, size_t nn, const char *att
         return;
     }
     if (!strcmp(tag, "head")) return;
+    if (st->table && st->table->in_cell && !st->table->nested) {
+        h_table *t = st->table;
+        if (!strcmp(tag, "p") || !strcmp(tag, "div") || !strcmp(tag, "li")) { /* the cell's block children */
+            if (closing) {
+                if (t->blk_depth) t->blk_depth--;
+            } else if (!self_closing && t->blk_depth++ == 0) {
+                t->n_blk++;
+            }
+        } else if (!closing && (!strcmp(tag, "br") || !strcmp(tag, "img") || !strcmp(tag, "input"))) {
+            t->rich = 1;
+        }
+    }
 
     if (tag[0] == 'h' && tag[1] >= '1' && tag[1] <= '6' && tag[2] == '\0') {
-        if (st->table && st->table->in_cell) return;
         if (!closing) {
             begin_block(st, UX_HEADING, tag[1] - '0');
             if (!st->body_seen && !st->n_lists && !st->table) {
@@ -540,21 +796,25 @@ static void handle_tag(h_state *st, const char *name, size_t nn, const char *att
         if (st->in_li && !closing) { /* <li><p>text</p></li> keeps li text */
             return;
         }
-        if (!closing) begin_block(st, UX_PARAGRAPH, 0);
-        else if (!st->in_li) end_block(st);
+        if (!closing) {
+            begin_block(st, UX_PARAGRAPH, 0);
+            st->acc_p = 1;
+        } else if (!st->in_li) {
+            end_block(st);
+        }
         return;
     }
     if (!strcmp(tag, "br")) {
-        ux_buf *sink = text_sink(st);
-        ux_buf_putc(sink, st->pre ? '\n' : ' ');
+        ux_buf *cs = cell_sink(st);
+        ux_buf_putc(text_sink(st), '\n'); /* a line break in docling, see emit_acc */
+        if (cs) ux_buf_putc(cs, ' ');
         return;
     }
     if (!strcmp(tag, "hr")) {
-        if (!st->table) end_block(st);
+        if (!st->table || st->table->in_cell) end_block(st);
         return;
     }
     if (!strcmp(tag, "ul") || !strcmp(tag, "ol") || !strcmp(tag, "menu")) {
-        if (st->table && st->table->in_cell) return;
         if (!closing) {
             if (st->acc.n || st->in_li) emit_acc(st);
             st->in_li = 0;
@@ -571,10 +831,6 @@ static void handle_tag(h_state *st, const char *name, size_t nn, const char *att
         return;
     }
     if (!strcmp(tag, "li")) {
-        if (st->table && st->table->in_cell) {
-            if (!closing) ux_buf_putc(text_sink(st), ' ');
-            return;
-        }
         if (!closing) {
             int depth = st->n_lists;
             if (!depth) { /* stray li: treat as an unordered list of one */
@@ -592,7 +848,6 @@ static void handle_tag(h_state *st, const char *name, size_t nn, const char *att
         return;
     }
     if (!strcmp(tag, "pre")) {
-        if (st->table && st->table->in_cell) return;
         if (!closing && !st->pre) {
             begin_block(st, UX_PARAGRAPH, 0);
             st->pre = 1;
@@ -613,23 +868,31 @@ static void handle_tag(h_state *st, const char *name, size_t nn, const char *att
         return;
     }
     if (!strcmp(tag, "blockquote")) {
-        if (st->table && st->table->in_cell) return;
         end_block(st);
         if (!closing) st->quote++;
         else if (st->quote) st->quote--;
         return;
     }
     if (!strcmp(tag, "table")) {
+        if (self_closing) return;
         if (!closing) {
-            if (st->table) {
-                if (st->table->in_cell) st->table->nested++;
+            h_table *nt;
+            if (st->table && st->table->nested) { st->table->nested++; return; }
+            if (st->table && !st->table->in_cell) { st->table->stray++; return; }
+            if (st->table && st->table->depth + 1 >= H_MAX_NEST) { /* too deep: its text joins the cell */
+                st->table->nested++;
+                st->table->rich = 1;
                 return;
             }
             end_block(st);
-            st->table = (h_table *)calloc(1, sizeof(h_table));
-            if (!st->table) st->oom = 1;
+            nt = (h_table *)calloc(1, sizeof(h_table));
+            if (!nt) { st->oom = 1; return; }
+            nt->parent = st->table;
+            nt->depth = st->table ? st->table->depth + 1 : 0;
+            st->table = nt;
         } else if (st->table) {
             if (st->table->nested) { st->table->nested--; return; }
+            if (st->table->stray) { st->table->stray--; return; }
             table_finish(st);
         }
         return;
@@ -642,23 +905,39 @@ static void handle_tag(h_state *st, const char *name, size_t nn, const char *att
     if (st->table) {
         if (!strcmp(tag, "thead")) { st->table->thead = !closing; return; }
         if (!strcmp(tag, "tr")) {
+            cell_end(st);
             if (!closing) table_row(st);
-            else st->table->in_cell = 0;
             return;
         }
         if (!strcmp(tag, "td") || !strcmp(tag, "th")) {
+            cell_end(st);
             if (!closing) {
                 const char *v;
                 size_t vn, cs = 1, rs = 1;
                 if (get_attr(attrs, an, "colspan", &v, &vn)) cs = attr_num(v, vn);
                 if (get_attr(attrs, an, "rowspan", &v, &vn)) rs = attr_num(v, vn);
                 table_cell(st, tag[1] == 'h', cs, rs);
-            } else {
-                st->table->in_cell = 0;
+                if (st->table->in_cell && !st->oom) cell_begin(st);
             }
             return;
         }
-        if (!strcmp(tag, "caption")) return;
+        if (!strcmp(tag, "caption")) { /* docling: a caption item, before the table */
+            h_table *t = st->table;
+            if (self_closing || t->in_cell) return;
+            if (!closing && !t->in_cap) {
+                cell_end(st);
+                acc_clear(st);
+                t->in_cap = 1;
+            } else if (closing && t->in_cap) {
+                t->in_cap = 0;
+                if (!t->caption.n && !blank(st->acc.p ? st->acc.p : "", st->acc.n)) {
+                    acc_rich(st, &t->caption);
+                    if (t->caption.oom) st->oom = 1;
+                }
+                acc_clear(st);
+            }
+            return;
+        }
     }
     {
         static const struct { const char *tag; int bit; } fmts[] = {
@@ -710,7 +989,7 @@ static void handle_tag(h_state *st, const char *name, size_t nn, const char *att
         size_t vn;
         ux_block *b;
         /* inside cells, list items and captions the text flow is kept */
-        if (closing || (st->table && st->table->in_cell) || st->in_li || st->in_figcap) return;
+        if (closing || st->in_li || st->in_figcap) return;
         b = ux_doc_new_block(st->doc, UX_PICTURE);
         if (!b) { st->oom = 1; return; }
         /* in the middle of a paragraph the picture follows it, as in docling */
@@ -749,7 +1028,7 @@ static void handle_tag(h_state *st, const char *name, size_t nn, const char *att
         }
         return;
     }
-    if (!strcmp(tag, "figure") && !(st->table && st->table->in_cell) && !st->in_li) {
+    if (!strcmp(tag, "figure") && !st->in_li) {
         if (self_closing) return;
         end_block(st);
         if (!closing) {
@@ -766,7 +1045,7 @@ static void handle_tag(h_state *st, const char *name, size_t nn, const char *att
         }
         return;
     }
-    if (!strcmp(tag, "figcaption") && st->fig_depth && !(st->table && st->table->in_cell) && !st->in_li) {
+    if (!strcmp(tag, "figcaption") && st->fig_depth && !st->in_li) {
         if (self_closing) return;
         if (!closing) {
             begin_block(st, UX_PARAGRAPH, 0);
@@ -804,16 +1083,17 @@ static void handle_tag(h_state *st, const char *name, size_t nn, const char *att
         return;
     }
     if (is_block_tag(tag, nn)) {
-        if (st->table && st->table->in_cell) { ux_buf_putc(text_sink(st), ' '); return; }
         if (st->in_li) { /* block wrapper inside li: keep li text */
+            ux_buf *cs = cell_sink(st);
             ux_buf_putc(&st->acc, ' ');
+            if (cs) ux_buf_putc(cs, ' ');
             return;
         }
         end_block(st);
         return;
     }
     /* td/tr outside tables or other inline tags: separate words where needed */
-    if (!strcmp(tag, "td") || !strcmp(tag, "th")) ux_buf_putc(text_sink(st), ' ');
+    if (!strcmp(tag, "td") || !strcmp(tag, "th")) put_raw(st, " ", 1);
 }
 
 int ux_parse_html(const uint8_t *data, size_t len, const ux_parse_opts *o, ux_doc *doc, ux_err *err)
@@ -876,7 +1156,7 @@ int ux_parse_html(const uint8_t *data, size_t len, const ux_parse_opts *o, ux_do
             size_t k = i + 9, e = n;
             for (; k + 2 < n; k++)
                 if (s[k] == ']' && s[k + 1] == ']' && s[k + 2] == '>') { e = k; break; }
-            if (!st.skip) ux_buf_put(text_sink(&st), s + i + 9, e - i - 9);
+            if (!st.skip) put_raw(&st, s + i + 9, e - i - 9);
             i = e < n ? e + 3 : n;
             continue;
         }
@@ -892,7 +1172,7 @@ int ux_parse_html(const uint8_t *data, size_t len, const ux_parse_opts *o, ux_do
             if (j < n && s[j] == '/') { closing = 1; j++; }
             if (j >= n || !isalpha((unsigned char)s[j])) {
                 /* not a tag: literal '<' */
-                if (!st.skip) ux_buf_putc(text_sink(&st), '<');
+                if (!st.skip) put_raw(&st, "<", 1);
                 i++;
                 continue;
             }
@@ -926,7 +1206,7 @@ int ux_parse_html(const uint8_t *data, size_t len, const ux_parse_opts *o, ux_do
         }
     }
     if (!st.oom) {
-        if (st.table) table_finish(&st);
+        while (st.table && !st.oom) table_finish(&st);
         if (st.pre && st.pre_buf.n) {
             if (!ux_doc_add_text(doc, UX_CODE, 0, st.pre_buf.p, st.pre_buf.n)) st.oom = 1;
         }
@@ -957,10 +1237,8 @@ int ux_parse_html(const uint8_t *data, size_t len, const ux_parse_opts *o, ux_do
                 }
             }
         }
-    } else {
-        table_free(st.table);
     }
-    /* <title> is collected but, as in docling, not emitted into the body. */
+    table_free(st.table); /* what is left after running out of memory */
     ux_buf_free(&st.acc);
     ux_buf_free(&st.pre_buf);
     ux_buf_free(&st.title);

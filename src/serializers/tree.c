@@ -37,7 +37,7 @@ static long new_node(ux_tree *t, ux_node_kind kind, const ux_block *b, long pare
     nd->kind = kind;
     nd->b = b;
     nd->parent = parent;
-    nd->furniture = b ? b->furniture : parent >= 0 ? t->nodes[parent].furniture : 0;
+    nd->furniture = (b && b->furniture) || (parent >= 0 && t->nodes[parent].furniture);
     nd->idx = kind == N_TEXT ? t->n_texts++ : kind == N_TABLE ? t->n_tables++ : kind == N_PICTURE ? t->n_pictures++ : t->n_groups++;
     if (parent < 0) {
         if (push_idx(&t->body, &t->n_body, &t->cap_body, id)) return -2;
@@ -50,7 +50,10 @@ static long new_node(ux_tree *t, ux_node_kind kind, const ux_block *b, long pare
 
 int ux_block_mixed(const ux_block *b)
 {
-    return b && b->n_spans >= 2 && b->kind != UX_CODE && b->kind != UX_TABLE;
+    if (!b || b->kind == UX_CODE || b->kind == UX_TABLE) return 0;
+    /* a paragraph of inline code alone is an inline group of one code item, as in docling */
+    return b->n_spans >= 2 ||
+           (b->n_spans == 1 && (b->spans[0].fmt & UX_F_CODE) && (b->kind == UX_PARAGRAPH || b->kind == UX_QUOTE));
 }
 
 ux_str ux_node_text(const ux_node *nd)
@@ -91,7 +94,7 @@ static int add_runs(ux_tree *t, const ux_block *b, long parent)
     size_t k;
     if (g < -1) return -1;
     t->nodes[g].inline_group = 1;
-    t->nodes[g].furniture = b->furniture;
+    t->nodes[g].furniture |= b->furniture;
     for (k = 0; k < b->n_spans; k++) {
         long r = new_node(t, N_TEXT, b, g);
         if (r < -1) return -1;
@@ -100,25 +103,90 @@ static int add_runs(ux_tree *t, const ux_block *b, long parent)
     return 0;
 }
 
+#define MAX_NEST 16 /* rich cells inside rich cells: deeper ones stay plain */
+
+static int build_chain(ux_tree *t, const ux_block *first, long base, int nest);
+
+/* a group per rich cell, under the table, with the cell's blocks */
+static int add_rich_cells(ux_tree *t, const ux_block *b, long id, int nest)
+{
+    size_t r, c, cols = b->cols;
+    long *cg;
+    if (!b->rich || !b->rows || !cols || nest >= MAX_NEST) return 0;
+    cg = (long *)malloc(b->rows * cols * sizeof(long));
+    if (!cg) return -1;
+    t->nodes[id].cell_groups = cg;
+    for (r = 0; r < b->rows; r++)
+        for (c = 0; c < cols; c++) {
+            const ux_block *ch = b->rich[r * cols + c];
+            long g;
+            if (!ch) { cg[r * cols + c] = -1; continue; }
+            /* a merged cell repeats its chain: one group, at its first slot */
+            if (c > 0 && b->rich[r * cols + c - 1] == ch) { cg[r * cols + c] = cg[r * cols + c - 1]; continue; }
+            if (r > 0 && b->rich[(r - 1) * cols + c] == ch) { cg[r * cols + c] = cg[(r - 1) * cols + c]; continue; }
+            g = new_node(t, N_GROUP, NULL, id);
+            if (g < -1) return -1;
+            t->nodes[g].rich_cell = 1;
+            t->nodes[g].cell_r = r;
+            t->nodes[g].cell_c = c;
+            {
+                size_t rs = 1, cs = 1;
+                while (c + cs < cols && b->rich[r * cols + c + cs] == ch) cs++;
+                while (r + rs < b->rows && b->rich[(r + rs) * cols + c] == ch) rs++;
+                t->nodes[g].cell_rs = rs;
+                t->nodes[g].cell_cs = cs;
+            }
+            cg[r * cols + c] = g;
+            if (build_chain(t, ch, g, nest + 1)) return -1;
+        }
+    return 0;
+}
+
+long ux_tree_cell_group(const ux_tree *t, size_t table, size_t r, size_t c)
+{
+    const ux_node *nd = &t->nodes[table];
+    if (!nd->cell_groups || r >= nd->b->rows || c >= nd->b->cols) return -1;
+    return nd->cell_groups[r * nd->b->cols + c];
+}
+
 int ux_tree_build(const ux_doc *d, ux_tree *t)
+{
+    memset(t, 0, sizeof *t);
+    return build_chain(t, d->head, -1, 0);
+}
+
+/* the blocks from first on, under base (-1: the body) */
+static int build_chain(ux_tree *t, const ux_block *first, long base, int nest)
 {
     const ux_block *b;
     long grp[MAX_DEPTH], last_item[MAX_DEPTH];
     unsigned grp_list[MAX_DEPTH];
     int depth = -1; /* deepest open list level */
 
-    memset(t, 0, sizeof *t);
-    for (b = d->head; b; b = b->next) {
+    for (b = first; b; b = b->next) {
         long id;
         if (b->kind == UX_PAGEBREAK) continue;
         if (b->kind != UX_LIST_ITEM) {
             depth = -1;
             if (ux_block_mixed(b) && b->kind != UX_HEADING) { /* a paragraph of runs: the group alone */
-                if (add_runs(t, b, -1)) return -1;
+                if (add_runs(t, b, base)) return -1;
                 continue;
             }
-            id = new_node(t, b->kind == UX_TABLE ? N_TABLE : b->kind == UX_PICTURE ? N_PICTURE : N_TEXT, b, -1);
-            if (id < -1) return -1;
+            if (b->kind == UX_TABLE && b->text.n) { /* its caption: a text just before it, as in docling */
+                long cid = new_node(t, N_TEXT, b, base);
+                if (cid < -1) return -1;
+                t->nodes[cid].caption = 1;
+                id = new_node(t, N_TABLE, b, base);
+                if (id < -1) return -1;
+                t->nodes[id].cap_node = (size_t)cid + 1;
+            } else {
+                id = new_node(t, b->kind == UX_TABLE ? N_TABLE : b->kind == UX_PICTURE ? N_PICTURE : N_TEXT, b, base);
+                if (id < -1) return -1;
+            }
+            if (b->kind == UX_TABLE) {
+                if (add_rich_cells(t, b, id, nest)) return -1;
+                continue;
+            }
             if (b->kind == UX_PICTURE) {
                 if (b->text.n) { /* its caption, a child text */
                     long cid = new_node(t, N_TEXT, b, id);
@@ -140,11 +208,11 @@ int ux_tree_build(const ux_doc *d, ux_tree *t)
             if (lv <= depth && (grp_list[lv] != b->list_id || t->nodes[grp[lv]].ordered != b->ordered))
                 depth = lv - 1; /* new list at lv (other list, or bullets <-> numbers) */
             if (lv > depth) {
-                long parent = lv == 0 ? -1 : (last_item[lv - 1] >= 0 ? last_item[lv - 1] : grp[lv - 1]);
+                long parent = lv == 0 ? base : (last_item[lv - 1] >= 0 ? last_item[lv - 1] : grp[lv - 1]);
                 long g = new_node(t, N_GROUP, NULL, parent);
                 if (g < -1) return -1;
                 t->nodes[g].ordered = b->ordered;
-                t->nodes[g].furniture = b->furniture;
+                t->nodes[g].furniture |= b->furniture;
                 grp[lv] = g;
                 grp_list[lv] = b->list_id;
                 last_item[lv] = -1;
@@ -166,7 +234,10 @@ int ux_tree_build(const ux_doc *d, ux_tree *t)
 void ux_tree_free(ux_tree *t)
 {
     size_t i;
-    for (i = 0; i < t->n; i++) free(t->nodes[i].children);
+    for (i = 0; i < t->n; i++) {
+        free(t->nodes[i].children);
+        free(t->nodes[i].cell_groups);
+    }
     free(t->nodes);
     free(t->body);
     memset(t, 0, sizeof *t);
@@ -181,7 +252,7 @@ void ux_tree_ref(const ux_tree *t, size_t node, char *buf, size_t cap)
 
 const char *ux_tree_label(const ux_node *nd)
 {
-    if (nd->kind == N_GROUP) return nd->inline_group ? "inline" : "list"; /* enumerated lives on the items */
+    if (nd->kind == N_GROUP) return nd->inline_group ? "inline" : nd->rich_cell ? "unspecified" : "list"; /* enumerated lives on the items */
     if (nd->span) return (nd->span->fmt & UX_F_CODE) ? "code" : "text";
     if (nd->caption) return "caption";
     if (nd->kind == N_TABLE) return "table";

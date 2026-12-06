@@ -71,6 +71,27 @@ int ux_doc_table_alloc(ux_block *b, ux_doc *d, size_t rows, size_t cols)
     return 1;
 }
 
+int ux_doc_table_rich(ux_block *b, ux_doc *d)
+{
+    size_t i, cells = b->rows * b->cols;
+    if (b->rich) return 1;
+    b->rich = (ux_block **)ux_arena_alloc(&d->arena, (cells ? cells : 1) * sizeof(ux_block *));
+    if (!b->rich) return 0;
+    for (i = 0; i < cells; i++) b->rich[i] = NULL;
+    return 1;
+}
+
+ux_block *ux_doc_cut(ux_doc *d, ux_block *mark)
+{
+    ux_block *first = mark ? mark->next : d->head, *b;
+    if (!first) return NULL;
+    for (b = first; b; b = b->next) d->n_blocks--;
+    if (mark) mark->next = NULL;
+    else d->head = NULL;
+    d->tail = mark;
+    return first;
+}
+
 unsigned ux_doc_new_list(ux_doc *d) { return ++d->next_list_id; }
 
 void ux_doc_warn(ux_doc *d, ux_code code, size_t page, const char *fmt, ...)

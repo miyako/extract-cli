@@ -78,8 +78,8 @@
       "content_layer": "body",
       "label": "title",
       "prov": [],
-      "orig": "Saved “page”",
-      "text": "Saved “page”"
+      "orig": "Saved \"page\"",
+      "text": "Saved \"page\""
     },
     {
       "self_ref": "#/texts/2",

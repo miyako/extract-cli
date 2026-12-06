@@ -75,6 +75,10 @@ typedef struct ux_block {
     ux_str  *cells;       /* table: rows*cols, row-major; empty = {"",0} */
     size_t   rows, cols;
     size_t   header_rows; /* table: leading rows that are column headers */
+    /* table: rows*cols, the blocks of a cell with more than plain text
+     * (docling's rich cell), NULL for a plain cell; NULL when there are none.
+     * A merged cell repeats the same chain in every slot it covers. */
+    struct ux_block **rich;
     ux_prov  prov;
     int      furniture;   /* docling's furniture layer: not in md/text/html */
     struct ux_block *next;
@@ -140,6 +144,11 @@ int ux_block_set_rich(ux_doc *d, ux_block *b, const ux_rich *r, int ws);
 /* Normalize a link target the way docling-core's AnyUrl | Path field does. */
 void ux_url_normalize(ux_buf *out, const char *s, size_t n);
 int       ux_doc_table_alloc(ux_block *b, ux_doc *d, size_t rows, size_t cols);
+/* allocate b->rich, all NULL; 0 on OOM */
+int       ux_doc_table_rich(ux_block *b, ux_doc *d);
+/* Detach the blocks pushed after mark (NULL: all of them) and return them
+ * as a chain linked by next, NULL if there are none. */
+ux_block *ux_doc_cut(ux_doc *d, ux_block *mark);
 unsigned  ux_doc_new_list(ux_doc *d);
 void      ux_doc_warn(ux_doc *d, ux_code code, size_t page, const char *fmt, ...)
 #if defined(__GNUC__) || defined(__clang__)

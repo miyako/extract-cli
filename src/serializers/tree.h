@@ -21,6 +21,11 @@ typedef struct {
     int             caption;      /* texts: the caption of its parent picture */
     int             furniture;    /* in docling's furniture layer */
     int             has_content_group; /* texts: text is the first child, an inline group */
+    int             rich_cell;    /* groups: the content of a table cell */
+    size_t          cell_r, cell_c; /* rich_cell: the cell's first slot */
+    size_t          cell_rs, cell_cs; /* rich_cell: the rows and columns it spans */
+    long           *cell_groups;  /* tables with rich cells: rows*cols group nodes, -1 for plain cells */
+    size_t          cap_node;     /* tables: their caption's node + 1, 0 for none */
 } ux_node;
 
 typedef struct {
@@ -49,4 +54,6 @@ ux_str ux_node_href(const ux_node *nd);
 /* Map a code fence info string to docling's CodeLanguageLabel value, or
  * NULL when unknown. */
 const char *ux_code_language(const char *info, size_t n);
+/* A table slot's rich-cell group node, or -1 for a plain cell. */
+long ux_tree_cell_group(const ux_tree *t, size_t table, size_t r, size_t c);
 #endif

@@ -14,6 +14,7 @@ typedef struct {
     ux_buf *out;
     int     text_mode; /* 1 = plain text */
     int     raw;       /* md without escaping */
+    int     in_cell;   /* writing the content of a rich table cell */
 } w_ctx;
 
 static void sep_block(w_ctx *c)
@@ -231,6 +232,77 @@ static void render_cell(ux_buf *o, const ux_str *s)
     }
 }
 
+/* docling's _collect_subtree_text: all text of a subtree joined with spaces
+ * (an inline group's runs as they are), nested tables flattened */
+static void flat_text(ux_buf *o, const ux_tree *t, size_t id)
+{
+    const ux_node *nd = &t->nodes[id];
+    const char *sep = nd->kind == N_GROUP && nd->inline_group ? "" : " ";
+    int any = 0;
+    size_t i;
+    ux_buf part;
+    ux_buf_init(&part);
+#define FLAT_PART()                                         \
+    do {                                                    \
+        if (part.n) {                                       \
+            if (any) ux_buf_puts(o, sep);                   \
+            ux_buf_put(o, part.p, part.n);                  \
+            any = 1;                                        \
+        }                                                   \
+        ux_buf_reset(&part);                                \
+    } while (0)
+    if (nd->furniture) { ux_buf_free(&part); return; }
+    if (nd->kind == N_TABLE) {
+        const ux_block *b = nd->b;
+        size_t r, k;
+        for (r = 0; r < b->rows; r++)
+            for (k = 0; k < b->cols; k++) {
+                long g = ux_tree_cell_group(t, id, r, k);
+                if (g >= 0) {
+                    if (t->nodes[g].cell_r != r || t->nodes[g].cell_c != k) continue; /* once per merged cell */
+                    flat_text(&part, t, (size_t)g);
+                } else {
+                    ux_buf_put(&part, b->cells[r * b->cols + k].p, b->cells[r * b->cols + k].n);
+                }
+                FLAT_PART();
+            }
+        ux_buf_free(&part);
+        return;
+    }
+    if (nd->kind == N_TEXT) {
+        ux_str s = ux_node_text(nd);
+        ux_buf_put(&part, s.p, s.n);
+        FLAT_PART();
+    }
+    for (i = 0; i < nd->n_children; i++) {
+        flat_text(&part, t, nd->children[i]);
+        FLAT_PART();
+    }
+#undef FLAT_PART
+    ux_buf_free(&part);
+}
+
+static void write_node(w_ctx *c, const ux_tree *t, size_t id, int indent, int first_in_list);
+
+/* a rich cell: its items as Markdown (nested tables flattened), then as a cell */
+static void render_rich_cell(ux_buf *o, const w_ctx *c, const ux_tree *t, size_t g)
+{
+    w_ctx s = *c;
+    ux_buf tmp;
+    ux_str v;
+    size_t i;
+    const ux_node *nd = &t->nodes[g];
+    ux_buf_init(&tmp);
+    s.out = &tmp;
+    s.in_cell = 1;
+    for (i = 0; i < nd->n_children; i++) write_node(&s, t, nd->children[i], 0, i == 0);
+    v.p = tmp.p ? tmp.p : "";
+    v.n = tmp.n;
+    render_cell(o, &v);
+    if (tmp.oom) o->oom = 1;
+    ux_buf_free(&tmp);
+}
+
 static int is_digit(char c) { return c >= '0' && c <= '9'; }
 
 /* Digits with single underscores between them (Python numeric literal rules). */
@@ -286,8 +358,9 @@ static int is_number(const char *s, size_t n)
 /* GitHub table as tabulate(tablefmt="github", disable_numparse=True) prints
  * it in docling: first row is the header, columns whose non-empty body cells
  * are all numeric are right-aligned, minimum width is header width + 2. */
-static void write_table_md(w_ctx *c, const ux_block *b)
+static void write_table_md(w_ctx *c, const ux_tree *t, size_t id)
 {
+    const ux_block *b = t->nodes[id].b;
     size_t r, k, cols = b->cols < MD_MAX_COLS ? b->cols : MD_MAX_COLS;
     size_t *widths, *offs;
     unsigned char *right;
@@ -305,8 +378,14 @@ static void write_table_md(w_ctx *c, const ux_block *b)
     ux_buf_init(&cells);
     for (r = 0; r < b->rows; r++)
         for (k = 0; k < cols; k++) {
+            long g = ux_tree_cell_group(t, id, r, k);
             offs[r * cols + k] = cells.n;
-            render_cell(&cells, &b->cells[r * b->cols + k]);
+            if (g < 0) render_cell(&cells, &b->cells[r * b->cols + k]);
+            else if (k > 0 && ux_tree_cell_group(t, id, r, k - 1) == g) /* merged: the same text */
+                ux_buf_put(&cells, cells.p + offs[r * cols + k - 1], offs[r * cols + k] - offs[r * cols + k - 1]);
+            else if (r > 0 && ux_tree_cell_group(t, id, r - 1, k) == g)
+                ux_buf_put(&cells, cells.p + offs[(r - 1) * cols + k], offs[(r - 1) * cols + k + 1] - offs[(r - 1) * cols + k]);
+            else render_rich_cell(&cells, c, t, (size_t)g);
         }
     offs[b->rows * cols] = cells.n;
 #define CELL(rr, kk) (cells.p + offs[(rr) * cols + (kk)])
@@ -352,8 +431,6 @@ static void write_table_md(w_ctx *c, const ux_block *b)
     free(offs);
 }
 
-static void write_node(w_ctx *c, const ux_tree *t, size_t id, int indent, int first_in_list);
-
 static void write_group(w_ctx *c, const ux_tree *t, size_t id, int indent)
 {
     const ux_node *g = &t->nodes[id];
@@ -368,17 +445,36 @@ static void write_node(w_ctx *c, const ux_tree *t, size_t id, int indent, int fi
     size_t i;
 
     if (nd->furniture) return; /* docling exports the body layer only */
+    if (nd->caption) return;   /* written with its table */
     if (nd->kind == N_GROUP && nd->inline_group) { /* a paragraph of runs */
         sep_block(c);
         put_item_text(c, t, nd, 0);
         return;
     }
     if (nd->kind == N_GROUP) {
-        write_group(c, t, id, nd->parent < 0 ? 0 : indent + 1);
+        /* a list nested in a list item is indented one more level */
+        write_group(c, t, id, nd->parent >= 0 && t->nodes[nd->parent].kind == N_TEXT ? indent + 1 : indent);
         return;
     }
     if (nd->kind == N_TABLE) {
-        write_table_md(c, b); /* docling's text export keeps pipe tables too */
+        if (c->in_cell) { /* a table in a rich cell: its text, flattened */
+            ux_buf flat;
+            ux_buf_init(&flat);
+            flat_text(&flat, t, id);
+            if (flat.n) {
+                sep_block(c);
+                ux_buf_put(c->out, flat.p, flat.n);
+            }
+            if (flat.oom) c->out->oom = 1;
+            ux_buf_free(&flat);
+            return;
+        }
+        if (b->text.n) { /* the caption first */
+            ux_str h = ux_node_href(&t->nodes[nd->cap_node - 1]);
+            sep_block(c);
+            put_piece(c, b->text.p, b->text.n, ux_node_fmt(&t->nodes[nd->cap_node - 1]), &h, 0);
+        }
+        write_table_md(c, t, id); /* docling's text export keeps pipe tables too */
         return;
     }
     if (nd->kind == N_PICTURE) { /* docling: caption, then a placeholder in Markdown */
@@ -405,7 +501,7 @@ static void write_node(w_ctx *c, const ux_tree *t, size_t id, int indent, int fi
         return;
     case UX_HEADING:
         sep_block(c);
-        if (!c->text_mode) {
+        if (!c->text_mode && !c->in_cell) { /* docling: a heading in a cell is plain text */
             ux_buf_repeat(c->out, '#', (size_t)(b->level < 1 ? 1 : b->level > 6 ? 6 : b->level));
             ux_buf_putc(c->out, ' ');
         }
@@ -439,6 +535,7 @@ static int write_doc(const ux_doc *d, ux_buf *out, int text_mode, int raw)
     c.out = out;
     c.text_mode = text_mode;
     c.raw = raw;
+    c.in_cell = 0;
     for (i = 0; i < t.n_body; i++) write_node(&c, &t, t.body[i], 0, 1);
     if (out->n) ux_buf_putc(out, '\n');
     ux_tree_free(&t);

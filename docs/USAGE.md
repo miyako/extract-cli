@@ -77,7 +77,7 @@ JSON line:
 | --- | --- | --- |
 | txt | fallback for text | one paragraph per blank-line-separated run; line breaks inside are kept |
 | md | `.md`/`.markdown` text | CommonMark blocks (ATX/setext headings, nested lists, block quotes, fenced and indented code) and GFM tables; inline markup becomes formatted runs (emphasis, `~~strike~~`, code spans, inline, reference and auto links; images and inline HTML dropped), hard line breaks kept |
-| html | `<!doctype html`, `<html`, `<head`, `<body` | h1–h6, p, nested ul/ol/li, tables with colspan/rowspan, pre, blockquote; b/strong, i/em/var, u/ins, s/del/strike, sub, sup, code/kbd/samp and `a href` as formatting (a heading keeps it only when it covers the whole heading); `img` as a picture captioned by its `figcaption` or alt text (a picture inside a paragraph follows it); script/style/template skipped; as in docling, the `<title>` is a furniture-layer title and everything before the first heading outside lists and tables, and inside `<footer>`, is furniture: in the JSON only, not in md, text or html (an e-mail HTML body has neither); charset from BOM, `<meta>`, `--charset`, then UTF-8/Windows-1252 |
+| html | `<!doctype html`, `<html`, `<head`, `<body` | h1–h6, p, nested ul/ol/li, tables with colspan/rowspan, a `<caption>` and rich cells (decided as docling does: formatting, links, `<br>`, pictures, several blocks or a nested table), `<br>` as a line break (two or more end a paragraph), docling's Unicode clean-up (no-break spaces, dashes, curly quotes, invisible marks), a `<p>` holding only code as a code block, pre, blockquote; b/strong, i/em/var, u/ins, s/del/strike, sub, sup, code/kbd/samp and `a href` as formatting (a heading keeps it only when it covers the whole heading); `img` as a picture captioned by its `figcaption` or alt text (a picture inside a paragraph follows it); script/style/template skipped; as in docling, the `<title>` is a furniture-layer title and everything before the first heading outside lists and tables, and inside `<footer>`, is furniture: in the JSON only, not in md, text or html (an e-mail HTML body has neither); charset from BOM, `<meta>`, `--charset`, then UTF-8/Windows-1252 |
 | csv | `.csv`/`.tsv` text | RFC 4180 quoting; delimiter sniffed from `,` `;` tab `|`; first row is the header |
 | docx | ZIP with `word/document.xml` | Title and Heading *n* styles (and `outlineLvl`, `basedOn` chains) become headings; numbering definitions and `List …` styles give bullet/numbered lists with depth; tables with `gridSpan`/`vMerge` (nested tables are flattened into their cell); run bold (also from the paragraph mark or a bold paragraph style), italic, underline, strike and sub/superscript, and external hyperlinks, on paragraphs and list items; tabs and line breaks kept; deleted revisions, field codes and `mc:Fallback` skipped |
 | xlsx/xlsm | ZIP with `xl/workbook.xml` | one heading per sheet, then one table per connected region of non-empty cells (as docling splits sheets); shared and inline strings, booleans, errors, numbers formatted like Excel's General, dates and times from built-in and custom number formats (1900 and 1904 systems); merged cells repeat their value |
@@ -212,7 +212,8 @@ compatibility and another spec's choice conflicted, docling won:
   extract keeps body items flat under `#/body`. Markdown rendering is the
   same either way.
 - Table cells repeat spanned text in every grid position and report
-  `row_span`/`col_span` as 1.
+  `row_span`/`col_span` as 1 (a merged rich cell is one cell with its
+  spans, as docling writes it).
 - Block quotes have no docling label; they are written as `text` items.
 - `prov` is empty for non-paged formats, as in docling; PDF items carry
   the page and a bounding box.
@@ -228,9 +229,10 @@ compatibility and another spec's choice conflicted, docling won:
   `Title` paragraph comes out as a top-level section header (`##`), as in
   docling's results for .doc; every PowerPoint slide title is a `#`
   heading. Bold and italic are not marked in these formats yet.
-- Formatting and links inside table cells are not kept (docling builds
-  rich cells for some formats); xlsx, pptx and PDF text carries no
-  formatting.
+- Rich table cells (a cell with formatting, links, several paragraphs,
+  lists, pictures or a nested table becomes a group of items that the
+  cell refers to, as in docling) come from HTML only; in other formats a
+  cell is plain text. xlsx, pptx and PDF text carries no formatting.
 - HTML: runs from different elements stay apart as in docling, but a
   paragraph without formatting is one text item (docling may split it
   into an inline group of plain runs), and the text around a picture
