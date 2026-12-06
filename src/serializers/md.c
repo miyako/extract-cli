@@ -295,7 +295,9 @@ static void render_rich_cell(ux_buf *o, const w_ctx *c, const ux_tree *t, size_t
     ux_buf_init(&tmp);
     s.out = &tmp;
     s.in_cell = 1;
-    for (i = 0; i < nd->n_children; i++) write_node(&s, t, nd->children[i], 0, i == 0);
+    if (nd->kind == N_PICTURE) write_node(&s, t, g, 0, 1); /* the cell's own picture */
+    else
+        for (i = 0; i < nd->n_children; i++) write_node(&s, t, nd->children[i], 0, i == 0);
     v.p = tmp.p ? tmp.p : "";
     v.n = tmp.n;
     render_cell(o, &v);
@@ -517,6 +519,21 @@ static void write_node(w_ctx *c, const ux_tree *t, size_t id, int indent, int fi
             sep_block(c);
             ux_buf_puts(c->out, "<!-- image -->");
         }
+        /* docling's meta, after the picture: description, classification, chart data */
+        if (b->desc.n) {
+            sep_block(c);
+            put_piece(c, b->desc.p, b->desc.n, 0, NULL, 0);
+        }
+        if (b->cls) {
+            char h[64];
+            size_t k;
+            snprintf(h, sizeof h, "%s", b->cls);
+            for (k = 0; h[k]; k++) if (h[k] == '_') h[k] = ' ';
+            if (h[0] >= 'a' && h[0] <= 'z') h[0] = (char)(h[0] - 32);
+            sep_block(c);
+            ux_buf_puts(c->out, h);
+        }
+        if (b->rows && b->cols && b->cells) write_table_md(c, t, id);
         return;
     }
     switch (b->kind) {

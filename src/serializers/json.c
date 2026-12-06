@@ -79,12 +79,13 @@ static void write_prov(ux_jw *w, const ux_block *b, size_t textlen)
         ux_jw_key(w, "r"); write_num(w, b->prov.r);
         ux_jw_key(w, "b"); write_num(w, b->prov.b);
         ux_jw_key(w, "coord_origin");
-        ux_jw_cstr(w, "BOTTOMLEFT");
+        ux_jw_cstr(w, b->prov.topleft ? "TOPLEFT" : "BOTTOMLEFT");
         ux_jw_obj_end(w);
         ux_jw_key(w, "charspan");
         ux_jw_arr(w);
         ux_jw_uint(w, 0);
-        ux_jw_uint(w, textlen);
+        /* sheets: only a chart caption has a charspan */
+        ux_jw_uint(w, b->prov.topleft && b->kind != UX_PICTURE ? 0 : textlen);
         ux_jw_arr_end(w);
         ux_jw_obj_end(w);
     }
@@ -192,7 +193,7 @@ static void write_cell(ux_jw *w, const ux_tree *t, size_t id, size_t r, size_t c
     ux_jw_key(w, "end_col_offset_idx"); ux_jw_uint(w, c + cs);
     ux_jw_key(w, "text"); ux_jw_str(w, s->p, s->n);
     ux_jw_key(w, "column_header"); ux_jw_bool(w, r < b->header_rows);
-    ux_jw_key(w, "row_header"); ux_jw_bool(w, 0);
+    ux_jw_key(w, "row_header"); ux_jw_bool(w, r >= b->header_rows && c < b->header_cols);
     ux_jw_key(w, "row_section"); ux_jw_bool(w, 0);
     if (g >= 0) { /* docling's RichTableCell: the cell's items are in a group */
         char ref[48];
@@ -204,10 +205,11 @@ static void write_cell(ux_jw *w, const ux_tree *t, size_t id, size_t r, size_t c
     ux_jw_obj_end(w);
 }
 
+static void write_table_data(ux_jw *w, const ux_tree *t, size_t id);
+
 static void write_table(ux_jw *w, const ux_tree *t, size_t id)
 {
     const ux_block *b = t->nodes[id].b;
-    size_t r, c;
     ux_jw_obj(w);
     write_common(w, t, id);
     ux_jw_key(w, "label");
@@ -228,6 +230,14 @@ static void write_table(ux_jw *w, const ux_tree *t, size_t id)
     ux_jw_arr(w);
     ux_jw_arr_end(w);
     ux_jw_key(w, "data");
+    write_table_data(w, t, id);
+    ux_jw_obj_end(w);
+}
+
+static void write_table_data(ux_jw *w, const ux_tree *t, size_t id)
+{
+    const ux_block *b = t->nodes[id].b;
+    size_t r, c;
     ux_jw_obj(w);
     ux_jw_key(w, "table_cells");
     ux_jw_arr(w);
@@ -246,7 +256,6 @@ static void write_table(ux_jw *w, const ux_tree *t, size_t id)
         ux_jw_arr_end(w);
     }
     ux_jw_arr_end(w);
-    ux_jw_obj_end(w);
     ux_jw_obj_end(w);
 }
 
@@ -277,15 +286,46 @@ static void write_picture(ux_jw *w, const ux_tree *t, size_t id)
     int k;
     ux_jw_obj(w);
     write_common(w, t, id);
+    if (b->desc.n || b->cls || (b->rows && b->cols && b->cells)) {
+        ux_jw_key(w, "meta");
+        ux_jw_obj(w);
+        if (b->desc.n) {
+            ux_jw_key(w, "description");
+            ux_jw_obj(w);
+            ux_jw_key(w, "text");
+            ux_jw_str(w, b->desc.p, b->desc.n);
+            ux_jw_obj_end(w);
+        }
+        if (b->cls) {
+            ux_jw_key(w, "classification");
+            ux_jw_obj(w);
+            ux_jw_key(w, "predictions");
+            ux_jw_arr(w);
+            ux_jw_obj(w);
+            ux_jw_key(w, "class_name");
+            ux_jw_cstr(w, b->cls);
+            ux_jw_obj_end(w);
+            ux_jw_arr_end(w);
+            ux_jw_obj_end(w);
+        }
+        if (b->rows && b->cols && b->cells) {
+            ux_jw_key(w, "tabular_chart");
+            ux_jw_obj(w);
+            ux_jw_key(w, "chart_data");
+            write_table_data(w, t, id);
+            ux_jw_obj_end(w);
+        }
+        ux_jw_obj_end(w);
+    }
     ux_jw_key(w, "label");
     ux_jw_cstr(w, "picture");
     write_prov(w, b, 0);
     for (k = 0; k < 3; k++) {
         ux_jw_key(w, empty[k]);
         ux_jw_arr(w);
-        if (k == 0 && t->nodes[id].n_children) { /* the caption */
+        if (k == 0 && (t->nodes[id].cap_node || t->nodes[id].n_children)) { /* the caption */
             char ref[48];
-            ux_tree_ref(t, t->nodes[id].children[0], ref, sizeof ref);
+            ux_tree_ref(t, t->nodes[id].cap_node ? t->nodes[id].cap_node - 1 : t->nodes[id].children[0], ref, sizeof ref);
             ux_jw_obj(w);
             ux_jw_key(w, "$ref");
             ux_jw_cstr(w, ref);

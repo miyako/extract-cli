@@ -124,7 +124,10 @@ static int add_rich_cells(ux_tree *t, const ux_block *b, long id, int nest)
             /* a merged cell repeats its chain: one group, at its first slot */
             if (c > 0 && b->rich[r * cols + c - 1] == ch) { cg[r * cols + c] = cg[r * cols + c - 1]; continue; }
             if (r > 0 && b->rich[(r - 1) * cols + c] == ch) { cg[r * cols + c] = cg[(r - 1) * cols + c]; continue; }
-            g = new_node(t, N_GROUP, NULL, id);
+            if (ch->kind == UX_PICTURE && ch->level == 2 && !ch->next) /* the cell refers to its picture */
+                g = new_node(t, N_PICTURE, ch, id);
+            else
+                g = new_node(t, N_GROUP, NULL, id);
             if (g < -1) return -1;
             t->nodes[g].rich_cell = 1;
             t->nodes[g].cell_r = r;
@@ -137,6 +140,14 @@ static int add_rich_cells(ux_tree *t, const ux_block *b, long id, int nest)
                 t->nodes[g].cell_cs = cs;
             }
             cg[r * cols + c] = g;
+            if (t->nodes[g].kind == N_PICTURE) {
+                if (ch->text.n) { /* its caption */
+                    long cid = new_node(t, N_TEXT, ch, g);
+                    if (cid < -1) return -1;
+                    t->nodes[cid].caption = 1;
+                }
+                continue;
+            }
             if (build_chain(t, ch, g, nest + 1)) return -1;
         }
     return 0;
@@ -183,11 +194,12 @@ static int build_chain(ux_tree *t, const ux_block *first, long base, int nest)
                 if (add_runs(t, b, base)) return -1;
                 continue;
             }
-            if (b->kind == UX_TABLE && b->text.n) { /* its caption: a text just before it, as in docling */
+            if ((b->kind == UX_TABLE || (b->kind == UX_PICTURE && b->level == 1)) && b->text.n) {
+                /* its caption: a text just before it, as in docling */
                 long cid = new_node(t, N_TEXT, b, base);
                 if (cid < -1) return -1;
                 t->nodes[cid].caption = 1;
-                id = new_node(t, N_TABLE, b, base);
+                id = new_node(t, b->kind == UX_TABLE ? N_TABLE : N_PICTURE, b, base);
                 if (id < -1) return -1;
                 t->nodes[id].cap_node = (size_t)cid + 1;
             } else {
@@ -199,7 +211,7 @@ static int build_chain(ux_tree *t, const ux_block *first, long base, int nest)
                 continue;
             }
             if (b->kind == UX_PICTURE) {
-                if (b->text.n) { /* its caption, a child text */
+                if (b->text.n && !t->nodes[id].cap_node) { /* its caption, a child text */
                     long cid = new_node(t, N_TEXT, b, id);
                     if (cid < -1) return -1;
                     t->nodes[cid].caption = 1;

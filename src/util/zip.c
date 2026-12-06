@@ -150,3 +150,24 @@ int ux_zip_read(const ux_zip *z, const ux_zip_entry *e, ux_buf *out, size_t max_
     if (rc) return ux_fail(err, UX_E_FMT, start, "zip: %s: corrupt deflate data", e->name);
     return 0;
 }
+
+int ux_zip_peek(const ux_zip *z, const ux_zip_entry *e, ux_buf *out, size_t n)
+{
+    uint64_t lo = e->local_offset;
+    size_t start;
+    int rc;
+    ux_buf_reset(out);
+    if ((e->flags & 1) || lo + 30 > z->len || rd32(z->data + lo) != 0x04034b50) return UX_E_FMT;
+    start = (size_t)lo + 30 + rd16(z->data + lo + 26) + rd16(z->data + lo + 28);
+    if (start > z->len || e->csize > z->len - start) return UX_E_FMT;
+    if (e->method == 0) {
+        ux_buf_put(out, z->data + start, (size_t)(e->csize < n ? e->csize : n));
+        return out->oom ? UX_E_NOMEM : 0;
+    }
+    if (e->method != 8) return UX_E_FMT;
+    /* a stored block or a match that crosses the cap is not written: leave room for one */
+    rc = ux_inflate(z->data + start, (size_t)e->csize, out, n + 65536, NULL);
+    if (rc == UX_E_CAP || (rc == UX_E_FMT && out->n >= n)) rc = 0;
+    if (out->n > n) out->n = n;
+    return rc;
+}

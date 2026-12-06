@@ -27,7 +27,9 @@ typedef enum {
     UX_CODE,
     UX_QUOTE,
     UX_PAGEBREAK, /* page / slide / sheet boundary                     */
-    UX_PICTURE,   /* an image or figure; no text of its own            */
+    UX_PICTURE,   /* an image or figure; text is its caption, a child text,
+                   * or with level 1 a text just before it (charts); level 2:
+                   * alone in a rich cell, the cell refers to it directly */
     UX_SECTION,   /* starts docling's group for a sheet (level 0) or a slide
                    * (level 1, "chapter"): text is its name; the blocks up to
                    * the next section are in it */
@@ -49,6 +51,7 @@ typedef struct {
     size_t char_len;
     int    has_bbox;   /* l, t, r, b are set (paged formats) */
     double l, t, r, b; /* bounding box, PDF units, origin bottom-left */
+    int    topleft;    /* the box has its origin top-left (sheet cell units) */
 } ux_prov;
 
 typedef struct {
@@ -88,6 +91,12 @@ typedef struct ux_block {
     ux_str  *cells;       /* table: rows*cols, row-major; empty = {"",0} */
     size_t   rows, cols;
     size_t   header_rows; /* table: leading rows that are column headers */
+    size_t   header_cols; /* table: leading columns that are row headers (below header_rows) */
+    /* picture: docling's meta. desc is its description (alt text), cls its
+     * classification (a class_name such as "bar_chart", NULL for none), and
+     * cells/rows/cols/header_* the data of a chart (tabular_chart). */
+    ux_str   desc;
+    const char *cls;
     /* table: rows*cols, the blocks of a cell with more than plain text
      * (docling's rich cell), NULL for a plain cell; NULL when there are none.
      * A merged cell repeats the same chain in every slot it covers. */

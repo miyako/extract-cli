@@ -139,6 +139,40 @@ static void write_node(ux_buf *o, const ux_tree *t, size_t id)
             put_run(o, b->text, ux_node_fmt(nd), ux_node_href(nd));
             ux_buf_puts(o, "</figcaption>");
         }
+        if (b->desc.n || b->cls || (b->rows && b->cols && b->cells)) { /* docling's meta */
+            ux_buf_puts(o, "<details class=\"docling-meta\"><summary>Meta</summary>");
+            if (b->desc.n) {
+                ux_buf_puts(o, "<div class=\"docling-meta-field\" data-meta-name=\"description\"><span class=\"docling-meta-field-label\">description:</span> <span class=\"docling-meta-field-value\">");
+                esc(o, b->desc.p, b->desc.n);
+                ux_buf_puts(o, "</span></div>");
+            }
+            if (b->cls) {
+                size_t k, n = strlen(b->cls);
+                ux_buf_puts(o, "<div class=\"docling-meta-field\" data-meta-name=\"classification\"><span class=\"docling-meta-field-label\">classification:</span> <span class=\"docling-meta-field-value\">");
+                for (k = 0; k < n; k++) {
+                    char ch = b->cls[k] == '_' ? ' ' : b->cls[k];
+                    if (!k && ch >= 'a' && ch <= 'z') ch = (char)(ch - 32);
+                    ux_buf_putc(o, ch);
+                }
+                ux_buf_puts(o, "</span></div>");
+            }
+            if (b->rows && b->cols && b->cells) {
+                ux_buf_puts(o, "<div class=\"docling-meta-field\" data-meta-name=\"tabular_chart\"><span class=\"docling-meta-field-label\">tabular_chart:</span> <span class=\"docling-meta-field-value\"><table>");
+                for (r = 0; r < b->rows; r++) {
+                    ux_buf_puts(o, "<tr>");
+                    for (c = 0; c < b->cols; c++) {
+                        const ux_str *s = &b->cells[r * b->cols + c];
+                        const char *tag = r < b->header_rows || c < b->header_cols ? "th" : "td";
+                        ux_buf_printf(o, "<%s>", tag);
+                        esc(o, s->p, s->n);
+                        ux_buf_printf(o, "</%s>", tag);
+                    }
+                    ux_buf_puts(o, "</tr>");
+                }
+                ux_buf_puts(o, "</table></span></div>");
+            }
+            ux_buf_puts(o, "</details>");
+        }
         ux_buf_puts(o, "</figure>\n");
         return;
     }

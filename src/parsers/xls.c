@@ -358,7 +358,7 @@ static int emit_sheet(xls_ctx *x, const char *name)
         free(g);
         return UX_E_NOMEM;
     }
-    rc = ux_emit_regions(x->doc, g, rows, cols, cols, x->merges, x->n_merges);
+    rc = ux_emit_regions(x->doc, g, rows, cols, cols, x->merges, x->n_merges, NULL, 0, 0);
     free(g);
     return rc;
 }

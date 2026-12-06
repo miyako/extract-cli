@@ -1009,6 +1009,11 @@ typedef struct {
     char   **fmt_codes;
     size_t   n_fmt;
     int      date1904;
+    /* images placed in cells, by the 1-based vm index of a cell */
+    ux_str  *vm_alt;      /* the alternative text */
+    unsigned char *vm_ok; /* 1 when the vm index is an image */
+    size_t   n_vm;
+    double   page_w, page_h; /* the extent of the items of the current sheet */
 } xl_ctx;
 
 /* Shared strings: text of <t> in order, skipping phonetic runs (rPh). */
@@ -1137,8 +1142,38 @@ static int xl_blank(ux_str t)
 
 #define XL_MERGED_OUTSIDE 1000 /* docling's _MAX_MERGED_CELLS_OUTSIDE_DATA */
 
+static void set_prov(ux_block *b, size_t page, size_t l, size_t t, size_t r, size_t bt)
+{
+    if (!page) return;
+    b->prov.page = page;
+    b->prov.has_bbox = 1;
+    b->prov.topleft = 1;
+    b->prov.l = (double)l;
+    b->prov.t = (double)t;
+    b->prov.r = (double)r;
+    b->prov.b = (double)bt;
+}
+
+void ux_sort_by_top(ux_doc *d, ux_block *mark)
+{
+    ux_block *chain = ux_doc_cut(d, mark), *sorted = NULL, **tail, *b, *next;
+    /* stable insertion sort of a linked list */
+    for (b = chain; b; b = next) {
+        next = b->next;
+        tail = &sorted;
+        while (*tail && (*tail)->prov.t <= b->prov.t) tail = &(*tail)->next;
+        b->next = *tail;
+        *tail = b;
+    }
+    for (b = sorted; b; b = next) {
+        next = b->next;
+        b->next = NULL;
+        ux_doc_push(d, b);
+    }
+}
+
 int ux_emit_regions(ux_doc *d, const ux_str *cells, size_t rows, size_t cols, size_t stride,
-                    const ux_range *merges, size_t n_merges)
+                    const ux_range *merges, size_t n_merges, const ux_cellpic *pics, size_t n_pics, size_t page)
 {
     size_t vr0 = (size_t)-1, vr1 = 0, vc0 = (size_t)-1, vc1 = 0, R, C, r, c, k, remaining = XL_MERGED_OUTSIDE;
     ux_range *eff = NULL;
@@ -1263,7 +1298,9 @@ int ux_emit_regions(ux_doc *d, const ux_str *cells, size_t rows, size_t cols, si
                 }
                 if (title) {
                     ux_str t = TXT(0, 0);
-                    if (!ux_doc_add_text(d, UX_PARAGRAPH, 0, t.p, t.n)) { free(span); free(shadow); rc = UX_E_NOMEM; goto done; }
+                    ux_block *tb = ux_doc_add_text(d, UX_PARAGRAPH, 0, t.p, t.n);
+                    if (!tb) { free(span); free(shadow); rc = UX_E_NOMEM; goto done; }
+                    set_prov(tb, page, c0, r0, c0 + span[1], r0 + 1);
                 }
                 top = title ? 1 : 0;
                 nrows = h - top;
@@ -1280,6 +1317,28 @@ int ux_emit_regions(ux_doc *d, const ux_str *cells, size_t rows, size_t cols, si
                             for (x = cc; x < cc + span[2 * i + 1] && x < w; x++)
                                 b->cells[(y - top) * w + x] = t;
                     }
+                set_prov(b, page, c0, r0 + top, c1 + 1, r1 + 1);
+                /* images placed in cells: a picture in a rich cell */
+                for (k = 0; k < n_pics; k++) {
+                    size_t pr = pics[k].r, pc = pics[k].c, i, y, x;
+                    ux_block *pic;
+                    if (pr < r0 + top || pr > r1 || pc < c0 || pc > c1) continue;
+                    i = (pr - r0) * w + (pc - c0);
+                    if (shadow[i]) continue;
+                    if (!ux_doc_table_rich(b, d) || !(pic = ux_doc_new_block(d, UX_PICTURE))) {
+                        free(span); free(shadow); rc = UX_E_NOMEM; goto done;
+                    }
+                    pic->desc = pics[k].alt;
+                    pic->level = 2; /* the cell refers to the picture itself */
+                    pic->layer = b->layer;
+                    set_prov(pic, page, pc, pr, pc + span[2 * i + 1], pr + span[2 * i]);
+                    for (y = pr - r0; y < pr - r0 + span[2 * i] && y < h; y++)
+                        for (x = pc - c0; x < pc - c0 + span[2 * i + 1] && x < w; x++) {
+                            b->cells[(y - top) * w + x].p = "";
+                            b->cells[(y - top) * w + x].n = 0;
+                            b->rich[(y - top) * w + x] = pic;
+                        }
+                }
             }
 #undef TXT
             free(span);
@@ -1295,8 +1354,379 @@ done:
 }
 
 #define XL_MAX_CELLS ((size_t)4000000)
+#define XL_MAX_SHEETS ((size_t)65536)
 
-static int xl_sheet(xl_ctx *c, const char *name, const char *path)
+/* The images placed in cells (Excel 365 rich values), by vm index:
+ *   <c vm="1"> -> metadata valueMetadata rc -> futureMetadata XLRICHVALUE rvb
+ *   -> rdrichvalue rv -> structure _localImage (richValueRel) or _webimage
+ *   (rdRichValueWebImage) -> an image part.
+ * Only the alternative text is kept; a vm is an image when its part exists. */
+#define XL_MAX_RV 100000
+typedef struct { char t[24]; int pos_key, text_key; } xl_rvs;
+
+static size_t xl_part_list(ox_pkg *p, const char *path, const char *entry, const char *id_elem, char ***out)
+{
+    /* the image targets of the entries of a rich-data part, in order (NULL for none) */
+    ux_buf b, v;
+    ux_xml x;
+    ox_rel *rels;
+    size_t nr, n = 0, cap = 0;
+    char **list = NULL;
+    int ev;
+    *out = NULL;
+    ux_buf_init(&b);
+    ux_buf_init(&v);
+    if (read_part(p, path, &b)) { ux_buf_free(&b); return 0; }
+    nr = read_rels(p, path, &rels);
+    ux_xml_init(&x, b.p, b.n, 64);
+    while ((ev = ux_xml_next(&x)) != UX_XML_EOF && ev != UX_XML_ERROR) {
+        if (ev != UX_XML_START) continue;
+        if (ux_xml_is(&x, entry)) {
+            if (n == cap) {
+                size_t nc = cap ? cap * 2 : 16;
+                char **nl;
+                if (nc > XL_MAX_RV) break;
+                nl = (char **)ux_arena_realloc(&p->doc->arena, list, cap * sizeof *nl, nc * sizeof *nl);
+                if (!nl) break;
+                list = nl;
+                cap = nc;
+            }
+            list[n++] = NULL;
+            if (!id_elem && ux_xml_pattr(&x, "id", &v)) {
+                const ox_rel *r = rel_by_id(rels, nr, v.p);
+                size_t tl = r ? strlen(r->type) : 0;
+                if (r && !r->external && tl >= 6 && !strcmp(r->type + tl - 6, "/image")) list[n - 1] = r->target;
+            }
+        } else if (id_elem && n && ux_xml_is(&x, id_elem) && ux_xml_pattr(&x, "id", &v)) {
+            const ox_rel *r = rel_by_id(rels, nr, v.p);
+            size_t tl = r ? strlen(r->type) : 0;
+            if (r && !r->external && tl >= 6 && !strcmp(r->type + tl - 6, "/image")) list[n - 1] = r->target;
+        }
+    }
+    ux_xml_free(&x);
+    ux_buf_free(&b);
+    ux_buf_free(&v);
+    *out = list;
+    return n;
+}
+
+static void xl_read_richdata(xl_ctx *c, const ox_rel *rels, size_t nr)
+{
+    ox_pkg *p = c->p;
+    ux_doc *d = p->doc;
+    const ox_rel *meta = rel_by_type(rels, nr, "/sheetMetadata"), *rv = rel_by_type(rels, nr, "/rdRichValue"),
+                 *rvs = rel_by_type(rels, nr, "/rdRichValueStructure"), *rel = rel_by_type(rels, nr, "/richValueRel"),
+                 *web = rel_by_type(rels, nr, "/rdRichValueWebImage");
+    ux_buf b, v, text;
+    ux_xml x;
+    int ev, type_no = 0, rich_type = -1, in_future = 0, in_value = 0, in_v = 0;
+    long *future = NULL, *vm_rv = NULL;
+    size_t n_future = 0, cap_future = 0, n_vmr = 0, cap_vmr = 0, n_s = 0, cap_s = 0, n_rv = 0, k;
+    xl_rvs *st = NULL;
+    char **rel_t = NULL, **web_t = NULL;
+    size_t n_rel = 0, n_web = 0;
+    ux_str *rv_alt = NULL;
+    unsigned char *rv_ok = NULL;
+    size_t cap_rv = 0;
+    if (!meta || !rv || !rvs || (!rel && !web)) return;
+    if (!ux_zip_find(&p->zip, meta->target) || !ux_zip_find(&p->zip, rv->target) || !ux_zip_find(&p->zip, rvs->target)) return;
+    ux_buf_init(&b);
+    ux_buf_init(&v);
+    ux_buf_init(&text);
+    /* metadata: the XLRICHVALUE type, its future blocks, and the value metadata */
+    if (!read_part(p, meta->target, &b)) {
+        ux_xml_init(&x, b.p, b.n, 64);
+        while ((ev = ux_xml_next(&x)) != UX_XML_EOF && ev != UX_XML_ERROR) {
+            if (ev == UX_XML_END) {
+                if (ux_xml_is(&x, "futureMetadata")) in_future = 0;
+                else if (ux_xml_is(&x, "valueMetadata")) in_value = 0;
+                continue;
+            }
+            if (ev != UX_XML_START) continue;
+            if (ux_xml_is(&x, "metadataType")) {
+                type_no++;
+                if (rich_type < 0 && ux_xml_attr(&x, "name", &v) && !strcmp(v.p, "XLRICHVALUE")) rich_type = type_no;
+            } else if (ux_xml_is(&x, "futureMetadata")) {
+                in_future = ux_xml_attr(&x, "name", &v) && !strcmp(v.p, "XLRICHVALUE");
+            } else if (ux_xml_is(&x, "valueMetadata")) {
+                in_value = 1;
+            } else if (in_future && ux_xml_is(&x, "bk")) {
+                if (n_future == cap_future) {
+                    size_t nc = cap_future ? cap_future * 2 : 16;
+                    long *nf = nc > XL_MAX_RV ? NULL : (long *)realloc(future, nc * sizeof *nf);
+                    if (!nf) break;
+                    future = nf;
+                    cap_future = nc;
+                }
+                future[n_future++] = -1;
+            } else if (in_future && n_future && ux_xml_is(&x, "rvb") && future[n_future - 1] < 0) {
+                future[n_future - 1] = attr_long(&x, "i", &v, -1);
+            } else if (in_value && ux_xml_is(&x, "rc")) {
+                long t = attr_long(&x, "t", &v, -1), fi = attr_long(&x, "v", &v, -1);
+                if (n_vmr == cap_vmr) {
+                    size_t nc = cap_vmr ? cap_vmr * 2 : 16;
+                    long *nv = nc > XL_MAX_RV ? NULL : (long *)realloc(vm_rv, nc * sizeof *nv);
+                    if (!nv) break;
+                    vm_rv = nv;
+                    cap_vmr = nc;
+                }
+                vm_rv[n_vmr++] = t == rich_type && rich_type > 0 && fi >= 0 && (size_t)fi < n_future ? future[fi] : -1;
+            }
+        }
+        ux_xml_free(&x);
+    }
+    /* the structures: type, and the positions of the image key and of Text */
+    if (!read_part(p, rvs->target, &b)) {
+        int key = 0;
+        ux_xml_init(&x, b.p, b.n, 64);
+        while ((ev = ux_xml_next(&x)) != UX_XML_EOF && ev != UX_XML_ERROR) {
+            if (ev != UX_XML_START) continue;
+            if (ux_xml_is(&x, "s")) {
+                if (n_s == cap_s) {
+                    size_t nc = cap_s ? cap_s * 2 : 8;
+                    xl_rvs *ns = nc > XL_MAX_RV ? NULL : (xl_rvs *)realloc(st, nc * sizeof *ns);
+                    if (!ns) break;
+                    st = ns;
+                    cap_s = nc;
+                }
+                memset(&st[n_s], 0, sizeof st[n_s]);
+                st[n_s].pos_key = st[n_s].text_key = -1;
+                if (ux_xml_attr(&x, "t", &v)) snprintf(st[n_s].t, sizeof st[n_s].t, "%s", v.p);
+                n_s++;
+                key = 0;
+            } else if (n_s && ux_xml_is(&x, "k")) {
+                xl_rvs *sp = &st[n_s - 1];
+                if (ux_xml_attr(&x, "n", &v)) {
+                    if (!strcmp(v.p, "Text")) { if (sp->text_key < 0) sp->text_key = key; }
+                    else if ((!strcmp(sp->t, "_localImage") && !strcmp(v.p, "_rvRel:LocalImageIdentifier")) ||
+                             (!strcmp(sp->t, "_webimage") && !strcmp(v.p, "WebImageIdentifier")))
+                        if (sp->pos_key < 0) sp->pos_key = key;
+                }
+                key++;
+            }
+        }
+        ux_xml_free(&x);
+    }
+    if (rel && ux_zip_find(&p->zip, rel->target)) n_rel = xl_part_list(p, rel->target, "rel", NULL, &rel_t);
+    if (web && ux_zip_find(&p->zip, web->target)) n_web = xl_part_list(p, web->target, "webImageSrd", "blip", &web_t);
+    /* the rich values that are images */
+    if (!read_part(p, rv->target, &b)) {
+        long s_idx = -1, pos = -1;
+        int vi = 0;
+        ux_str alt = {NULL, 0};
+        ux_xml_init(&x, b.p, b.n, 64);
+        while ((ev = ux_xml_next(&x)) != UX_XML_EOF && ev != UX_XML_ERROR) {
+            if (ev == UX_XML_START && ux_xml_is(&x, "rv")) {
+                s_idx = attr_long(&x, "s", &v, -1);
+                vi = 0;
+                pos = -1;
+                alt.p = NULL;
+                alt.n = 0;
+            } else if (ev == UX_XML_START && ux_xml_is(&x, "v")) {
+                in_v = 1;
+                ux_buf_reset(&text);
+            } else if (ev == UX_XML_TEXT && in_v) {
+                ux_buf_put(&text, x.text.p, x.text.n);
+            } else if (ev == UX_XML_END && ux_xml_is(&x, "v")) {
+                if (s_idx >= 0 && (size_t)s_idx < n_s) {
+                    if (vi == st[s_idx].pos_key) pos = text.n ? strtol(text.p, NULL, 10) : -1;
+                    if (vi == st[s_idx].text_key && text.n) alt = ux_doc_str(d, text.p, text.n);
+                }
+                vi++;
+                in_v = 0;
+            } else if (ev == UX_XML_END && ux_xml_is(&x, "rv")) {
+                int ok = 0;
+                if (n_rv == cap_rv) {
+                    size_t nc = cap_rv ? cap_rv * 2 : 16;
+                    ux_str *na = nc > XL_MAX_RV ? NULL : (ux_str *)realloc(rv_alt, nc * sizeof *na);
+                    unsigned char *no;
+                    if (!na) break;
+                    rv_alt = na;
+                    no = (unsigned char *)realloc(rv_ok, nc);
+                    if (!no) break;
+                    rv_ok = no;
+                    cap_rv = nc;
+                }
+                if (s_idx >= 0 && (size_t)s_idx < n_s && pos >= 0) {
+                    if (!strcmp(st[s_idx].t, "_localImage")) ok = (size_t)pos < n_rel && rel_t[pos];
+                    else if (!strcmp(st[s_idx].t, "_webimage")) ok = (size_t)pos < n_web && web_t[pos];
+                }
+                rv_ok[n_rv] = (unsigned char)ok;
+                rv_alt[n_rv] = alt.p ? alt : ux_doc_str(d, "", 0);
+                n_rv++;
+            }
+        }
+        ux_xml_free(&x);
+    }
+    if (n_vmr) {
+        c->vm_alt = (ux_str *)ux_arena_alloc(&d->arena, n_vmr * sizeof *c->vm_alt);
+        c->vm_ok = (unsigned char *)ux_arena_alloc(&d->arena, n_vmr);
+        if (c->vm_alt && c->vm_ok) {
+            for (k = 0; k < n_vmr; k++) {
+                long r = vm_rv[k];
+                c->vm_ok[k] = r >= 0 && (size_t)r < n_rv && rv_ok[r];
+                c->vm_alt[k] = c->vm_ok[k] ? rv_alt[r] : ux_doc_str(d, "", 0);
+            }
+            c->n_vm = n_vmr;
+        }
+    }
+    free(future);
+    free(vm_rv);
+    free(st);
+    free(rv_alt);
+    free(rv_ok);
+    ux_buf_free(&b);
+    ux_buf_free(&v);
+    ux_buf_free(&text);
+}
+
+/* openpyxl keeps the pictures PIL reads; docling adds metafiles through
+ * LibreOffice. 1 raster, 2 metafile, 0 neither (skipped). */
+static int xl_image_kind(ox_pkg *p, const char *target)
+{
+    const ux_zip_entry *e = ux_zip_find(&p->zip, target);
+    ux_buf b;
+    int k = 0;
+    const unsigned char *u;
+    if (!e) return 0;
+    ux_buf_init(&b);
+    if (!ux_zip_peek(&p->zip, e, &b, 64) && b.n >= 4) {
+        u = (const unsigned char *)b.p;
+        if ((b.n >= 8 && !memcmp(u, "\x89PNG\r\n\x1a\n", 8)) || (u[0] == 0xFF && u[1] == 0xD8) || !memcmp(u, "GIF8", 4) ||
+            (u[0] == 'B' && u[1] == 'M') || !memcmp(u, "II*\0", 4) || !memcmp(u, "MM\0*", 4) ||
+            (b.n >= 12 && !memcmp(u, "RIFF", 4) && !memcmp(u + 8, "WEBP", 4)))
+            k = 1;
+        else if ((b.n >= 44 && u[0] == 1 && u[1] == 0 && u[2] == 0 && u[3] == 0 && !memcmp(u + 40, " EMF", 4)) ||
+                 !memcmp(u, "\xd7\xcd\xc6\x9a", 4) || ((u[0] == 1 || u[0] == 2) && u[1] == 0 && u[2] == 9 && u[3] == 0))
+            k = 2;
+    }
+    ux_buf_free(&b);
+    return k;
+}
+
+typedef struct {
+    int    kind;           /* 0 two-cell, 1 one-cell, 2 absolute anchor */
+    size_t l, t, r, b;
+    char  *pic_rid;        /* a picture's blip */
+    char  *chart_rid;      /* a chart's c:chart */
+} xl_anchor;
+
+static void xl_add_item(xl_ctx *c, ux_block *b)
+{
+    if (b->prov.r > c->page_w) c->page_w = b->prov.r;
+    if (b->prov.b > c->page_h) c->page_h = b->prov.b;
+}
+
+/* The pictures and charts of a drawing part, as openpyxl lists them: by kind
+ * of anchor (two-cell, one-cell, absolute), pictures before metafiles before
+ * charts. */
+static int xl_drawing(xl_ctx *c, const char *path, size_t page, int layer)
+{
+    ox_pkg *p = c->p;
+    ux_doc *d = p->doc;
+    ux_buf b, v;
+    ux_xml x;
+    ox_rel *rels;
+    size_t nr, na = 0, cap = 0, i;
+    xl_anchor *an = NULL, *cur = NULL;
+    int ev, rc = 0, pass, kind;
+    int in_from = 0, in_to = 0, in_pic = 0, in_frame = 0, in_col = 0, in_row = 0, depth = 0, anchor_depth = 0;
+    ux_buf_init(&b);
+    ux_buf_init(&v);
+    if (!ux_zip_find(&p->zip, path) || read_part(p, path, &b)) { ux_buf_free(&b); return 0; }
+    nr = read_rels(p, path, &rels);
+    ux_xml_init(&x, b.p, b.n, 128);
+    while ((ev = ux_xml_next(&x)) != UX_XML_EOF && ev != UX_XML_ERROR) {
+        if (ev == UX_XML_START) {
+            depth++;
+            if (!cur && (ux_xml_is(&x, "twoCellAnchor") || ux_xml_is(&x, "oneCellAnchor") || ux_xml_is(&x, "absoluteAnchor"))) {
+                if (na == cap) {
+                    size_t nc = cap ? cap * 2 : 16;
+                    xl_anchor *nn;
+                    if (nc > 100000) break;
+                    nn = (xl_anchor *)realloc(an, nc * sizeof *nn);
+                    if (!nn) { rc = UX_E_NOMEM; break; }
+                    an = nn;
+                    cap = nc;
+                }
+                cur = &an[na++];
+                memset(cur, 0, sizeof *cur);
+                cur->kind = ux_xml_is(&x, "twoCellAnchor") ? 0 : ux_xml_is(&x, "oneCellAnchor") ? 1 : 2;
+                anchor_depth = depth;
+            } else if (cur && depth == anchor_depth + 1) {
+                in_from = ux_xml_is(&x, "from");
+                in_to = ux_xml_is(&x, "to");
+                in_pic = ux_xml_is(&x, "pic");
+                in_frame = ux_xml_is(&x, "graphicFrame");
+            } else if (cur && (in_from || in_to) && depth == anchor_depth + 2) {
+                in_col = ux_xml_is(&x, "col");
+                in_row = ux_xml_is(&x, "row");
+            } else if (cur && in_pic && ux_xml_is(&x, "blip") && !cur->pic_rid && ux_xml_pattr(&x, "embed", &v)) {
+                cur->pic_rid = dupn(d, v.p, v.n);
+            } else if (cur && in_frame && ux_xml_is(&x, "chart") && !cur->chart_rid && ux_xml_pattr(&x, "id", &v)) {
+                cur->chart_rid = dupn(d, v.p, v.n);
+            }
+            if (x.empty) { /* END follows */ }
+        } else if (ev == UX_XML_TEXT) {
+            if (cur && (in_col || in_row)) {
+                long n = strtol(x.text.p, NULL, 10);
+                size_t u = n > 0 && n < 20000000 ? (size_t)n : 0;
+                if (in_from && in_col) cur->l = u;
+                else if (in_from && in_row) cur->t = u;
+                else if (in_to && in_col) cur->r = u;
+                else if (in_to && in_row) cur->b = u;
+            }
+        } else if (ev == UX_XML_END) {
+            if (cur && depth == anchor_depth) {
+                if (cur->kind == 0) { cur->r += 1; cur->b += 1; }
+                else if (cur->kind == 1) { cur->r = cur->l + 1; cur->b = cur->t + 1; }
+                else cur->l = cur->t = cur->r = cur->b = 0;
+                cur = NULL;
+                in_from = in_to = in_pic = in_frame = 0;
+            } else if (cur && depth == anchor_depth + 1) {
+                in_from = in_to = in_pic = in_frame = 0;
+            } else if (cur && depth == anchor_depth + 2) {
+                in_col = in_row = 0;
+            }
+            depth--;
+        }
+    }
+    ux_xml_free(&x);
+    ux_buf_free(&b);
+    /* pictures (raster, then metafiles), then charts; each by anchor kind */
+    for (pass = 0; pass < 3 && !rc; pass++)
+        for (kind = 0; kind < 3 && !rc; kind++)
+            for (i = 0; i < na && !rc; i++) {
+                const ox_rel *r;
+                ux_block *pic;
+                if (an[i].kind != kind) continue;
+                if (pass < 2) {
+                    if (!an[i].pic_rid || !(r = rel_by_id(rels, nr, an[i].pic_rid)) || r->external) continue;
+                    if (xl_image_kind(p, r->target) != pass + 1) continue;
+                    if (!(pic = ux_doc_new_block(d, UX_PICTURE))) { rc = UX_E_NOMEM; break; }
+                } else {
+                    ux_buf cb;
+                    if (!an[i].chart_rid || !(r = rel_by_id(rels, nr, an[i].chart_rid)) || r->external ||
+                        !ux_zip_find(&p->zip, r->target))
+                        continue;
+                    if (!(pic = ux_doc_new_block(d, UX_PICTURE))) { rc = UX_E_NOMEM; break; }
+                    pic->level = 1; /* the caption is a text before the picture */
+                    ux_buf_init(&cb);
+                    if (!read_part(p, r->target, &cb)) rc = ux_chart_read(d, cb.p, cb.n, pic);
+                    ux_buf_free(&cb);
+                    if (rc) break;
+                }
+                set_prov(pic, page, an[i].l, an[i].t, an[i].r, an[i].b);
+                pic->layer = layer;
+                xl_add_item(c, pic);
+                ux_doc_push(d, pic);
+            }
+    free(an);
+    ux_buf_free(&v);
+    return rc;
+}
+
+static int xl_sheet(xl_ctx *c, const char *name, const char *path, size_t page, int layer)
 {
     ox_pkg *p = c->p;
     ux_doc *d = p->doc;
@@ -1309,7 +1739,12 @@ static int xl_sheet(xl_ctx *c, const char *name, const char *path)
     ox_grid g;
     xl_merge *merges = NULL;
     size_t n_merges = 0, cap_merges = 0;
+    ux_cellpic *pics = NULL;
+    size_t n_pics = 0, cap_pics = 0;
+    long vm = 0;
+    ux_block *mark, *bl;
 
+    c->page_w = c->page_h = 0;
     memset(&g, 0, sizeof g);
     ux_buf_init(&b);
     ux_buf_init(&v);
@@ -1329,6 +1764,7 @@ static int xl_sheet(xl_ctx *c, const char *name, const char *path)
                 if (ux_xml_attr(&x, "r", &v) && col_from_ref(v.p, &cc, &rr)) { col = cc; row = rr; }
                 ctype[0] = '\0';
                 if (ux_xml_attr(&x, "t", &v)) snprintf(ctype, sizeof ctype, "%s", v.p);
+                vm = attr_long(&x, "vm", &v, 0);
                 xf = attr_long(&x, "s", &v, 0);
                 ux_buf_reset(&val);
                 ux_buf_reset(&tval);
@@ -1387,6 +1823,20 @@ static int xl_sheet(xl_ctx *c, const char *name, const char *path)
                 }
                 /* docling keeps the value as it is, white space and all */
                 if (s && sn) str = ux_doc_str(d, s, sn);
+                /* an image placed in the cell: the error value is only a fallback */
+                if (vm > 0 && (size_t)vm <= c->n_vm && c->vm_ok[vm - 1] && !strcmp(ctype, "e") && str.n) {
+                    if (n_pics == cap_pics) {
+                        size_t nc = cap_pics ? cap_pics * 2 : 16;
+                        ux_cellpic *np = (ux_cellpic *)ux_arena_realloc(&d->arena, pics, cap_pics * sizeof *np, nc * sizeof *np);
+                        if (!np) { rc = UX_E_NOMEM; break; }
+                        pics = np;
+                        cap_pics = nc;
+                    }
+                    pics[n_pics].r = row;
+                    pics[n_pics].c = col;
+                    pics[n_pics].alt = c->vm_alt[vm - 1];
+                    n_pics++;
+                }
                 if (str.n) {
                     if (++cells > XL_MAX_CELLS) {
                         ux_doc_warn(d, UX_E_CAP, 0, "xlsx: sheet %s truncated at %zu cells", name, XL_MAX_CELLS);
@@ -1403,11 +1853,35 @@ static int xl_sheet(xl_ctx *c, const char *name, const char *path)
     ux_buf_free(&v);
     ux_buf_free(&val);
     ux_buf_free(&tval);
-    if (rc || !cells) return rc;
-    /* docling: a "sheet" group named after the sheet */
-    if (!ux_doc_add_text(d, UX_SECTION, UX_SECTION_SHEET, name ? name : "", name ? strlen(name) : 0))
+    if (rc) return rc;
+    /* docling: a "sheet" group named after the sheet, for every sheet */
+    if (!(bl = ux_doc_add_text(d, UX_SECTION, UX_SECTION_SHEET, name ? name : "", name ? strlen(name) : 0)))
         return UX_E_NOMEM;
-    return ux_emit_regions(d, g.cells, g.rows, g.cols, g.cap_cols, merges, n_merges);
+    bl->layer = layer;
+    mark = d->tail;
+    if (cells && (rc = ux_emit_regions(d, g.cells, g.rows, g.cols, g.cap_cols, merges, n_merges, pics, n_pics, page)) != 0)
+        return rc;
+    for (bl = mark->next; bl; bl = bl->next) {
+        xl_add_item(c, bl);
+        if (bl->rich) {
+            size_t k;
+            for (k = 0; k < bl->rows * bl->cols; k++)
+                if (bl->rich[k]) xl_add_item(c, bl->rich[k]);
+        }
+    }
+    {   /* pictures and charts */
+        ox_rel *rels;
+        size_t nr = read_rels(p, path, &rels), k;
+        for (k = 0; k < nr && !rc; k++) {
+            size_t tl = strlen(rels[k].type);
+            if (!rels[k].external && tl >= 8 && !strcmp(rels[k].type + tl - 8, "/drawing"))
+                rc = xl_drawing(c, rels[k].target, page, layer);
+        }
+        if (rc) return rc;
+    }
+    for (bl = mark->next; bl; bl = bl->next) bl->layer = layer;
+    ux_sort_by_top(d, mark); /* docling sorts the items of a sheet by their top row */
+    return 0;
 }
 
 int ux_parse_xlsx(const uint8_t *data, size_t len, const ux_parse_opts *o, ux_doc *doc, ux_err *err)
@@ -1420,18 +1894,23 @@ int ux_parse_xlsx(const uint8_t *data, size_t len, const ux_parse_opts *o, ux_do
     const char *wb;
     ux_buf b, v, id;
     ux_xml x;
-    int ev, rc;
+    int ev, rc, hidden;
+    double *pw, *ph;
     if ((rc = pkg_open(&p, data, len, o, doc, err)) != 0) return rc;
     memset(&c, 0, sizeof c);
     c.p = &p;
+    pw = (double *)calloc(XL_MAX_SHEETS, sizeof *pw);
+    ph = (double *)calloc(XL_MAX_SHEETS, sizeof *ph);
+    if (!pw || !ph) { free(pw); free(ph); ux_zip_close(&p.zip); return UX_E_NOMEM; }
     wb = main_part(&p, "xl/workbook.xml");
     nr = read_rels(&p, wb, &rels);
     if ((r = rel_by_type(rels, nr, "/sharedStrings")) != NULL && ux_zip_find(&p.zip, r->target)) xl_read_sst(&c, r->target);
     if ((r = rel_by_type(rels, nr, "/styles")) != NULL && ux_zip_find(&p.zip, r->target)) xl_read_styles(&c, r->target);
+    xl_read_richdata(&c, rels, nr);
     ux_buf_init(&b);
     ux_buf_init(&v);
     ux_buf_init(&id);
-    if ((rc = read_part(&p, wb, &b)) != 0) { ux_zip_close(&p.zip); ux_buf_free(&b); return rc; }
+    if ((rc = read_part(&p, wb, &b)) != 0) { ux_zip_close(&p.zip); ux_buf_free(&b); free(pw); free(ph); return rc; }
     /* first pass for workbookPr/date1904, which precedes <sheets> anyway */
     ux_xml_init(&x, b.p, b.n, 64);
     while ((ev = ux_xml_next(&x)) != UX_XML_EOF && ev != UX_XML_ERROR && !rc) {
@@ -1449,7 +1928,12 @@ int ux_parse_xlsx(const uint8_t *data, size_t len, const ux_parse_opts *o, ux_do
                 if (pb) ux_doc_push(doc, pb);
             }
             sheets++;
-            rc = xl_sheet(&c, name, sr->target);
+            hidden = ux_xml_attr(&x, "state", &v) && (!strcmp(v.p, "hidden") || !strcmp(v.p, "veryHidden"));
+            rc = xl_sheet(&c, name, sr->target, sheets, hidden ? UX_LAYER_INVISIBLE : UX_LAYER_BODY);
+            if (!rc && sheets <= XL_MAX_SHEETS) {
+                pw[sheets - 1] = c.page_w;
+                ph[sheets - 1] = c.page_h;
+            }
             if (rc && rc != UX_E_NOMEM) { /* one bad sheet does not lose the others */
                 ux_doc_warn(doc, (ux_code)rc, sheets, "xlsx: sheet %s: %s", name ? name : "?", err->detail);
                 rc = 0;
@@ -1461,6 +1945,20 @@ int ux_parse_xlsx(const uint8_t *data, size_t len, const ux_parse_opts *o, ux_do
     ux_buf_free(&v);
     ux_buf_free(&id);
     ux_zip_close(&p.zip);
+    /* docling: a page per sheet, as large as its items in cells */
+    if (!rc && sheets && sheets <= XL_MAX_SHEETS) {
+        doc->page_w = (double *)ux_arena_alloc(&doc->arena, sheets * sizeof(double));
+        doc->page_h = (double *)ux_arena_alloc(&doc->arena, sheets * sizeof(double));
+        if (doc->page_w && doc->page_h) {
+            memcpy(doc->page_w, pw, sheets * sizeof(double));
+            memcpy(doc->page_h, ph, sheets * sizeof(double));
+            doc->n_pages = sheets;
+        } else {
+            doc->page_w = doc->page_h = NULL;
+        }
+    }
+    free(pw);
+    free(ph);
     return rc;
 }
 

@@ -44,6 +44,8 @@ void ux_zip_close(ux_zip *z);
 const ux_zip_entry *ux_zip_find(const ux_zip *z, const char *name);
 /* Decompress one entry into out (reset first). max_out caps the size. */
 int  ux_zip_read(const ux_zip *z, const ux_zip_entry *e, ux_buf *out, size_t max_out, ux_err *err);
+/* The first n bytes (or fewer) of an entry, without decompressing the rest. */
+int  ux_zip_peek(const ux_zip *z, const ux_zip_entry *e, ux_buf *out, size_t n);
 
 #ifdef __cplusplus
 }
