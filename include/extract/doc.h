@@ -10,6 +10,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include "arena.h"
+#include "buf.h"
 #include "diag.h"
 
 #ifdef __cplusplus
@@ -42,12 +43,34 @@ typedef struct {
     size_t      n;
 } ux_str;
 
+/* inline formatting of a run of text (docling's Formatting, plus code) */
+enum {
+    UX_F_BOLD      = 1,
+    UX_F_ITALIC    = 2,
+    UX_F_UNDERLINE = 4,
+    UX_F_STRIKE    = 8,
+    UX_F_SUB       = 16,
+    UX_F_SUP       = 32,
+    UX_F_CODE      = 64  /* inline code */
+};
+
+/* A run of a block's text with one formatting and link. When a block has
+ * spans they cover its text exactly, in order, and differ from their
+ * neighbours; a block without spans is plain text. */
+typedef struct {
+    size_t   start, len; /* bytes of the block text */
+    unsigned fmt;        /* UX_F_* */
+    ux_str   href;       /* normalized link target, n == 0 for none */
+} ux_span;
+
 typedef struct ux_block {
     ux_kind  kind;
     int      level;
     int      ordered;     /* list item: 1 = numbered            */
     unsigned list_id;     /* list item: items sharing an id form one list */
     ux_str   text;        /* heading/paragraph/list item/code/quote */
+    ux_span *spans;       /* inline formatting, NULL when plain */
+    size_t   n_spans;
     ux_str   lang;        /* code block info string, may be empty */
     ux_str  *cells;       /* table: rows*cols, row-major; empty = {"",0} */
     size_t   rows, cols;
@@ -78,6 +101,43 @@ void      ux_doc_push(ux_doc *d, ux_block *b);
 ux_block *ux_doc_add_text(ux_doc *d, ux_kind kind, int level,
                           const char *text, size_t n);
 ux_str    ux_doc_str(ux_doc *d, const char *s, size_t n);
+
+/* Rich text under construction: text plus formatted runs. */
+typedef struct {
+    char    *text;
+    size_t   n, cap;
+    struct ux_rich_run {
+        size_t   start, len, href_off, href_len;
+        unsigned fmt;
+    } *runs;
+    size_t   n_runs, cap_runs;
+    char    *hrefs;          /* link targets, as given */
+    size_t   n_hrefs, cap_hrefs;
+    int      oom;
+} ux_rich;
+
+void ux_rich_init(ux_rich *r);
+void ux_rich_free(ux_rich *r);
+void ux_rich_reset(ux_rich *r);
+/* Append text with a formatting and an optional link (href NULL or hn 0). */
+void ux_rich_put(ux_rich *r, const char *s, size_t n, unsigned fmt, const char *href, size_t hn);
+/* Append everything of another builder. */
+void ux_rich_append(ux_rich *r, const ux_rich *src);
+
+/* Whitespace handling of ux_doc_add_rich (ASCII white space): */
+#define UX_RICH_TRIM     1 /* trim both ends */
+#define UX_RICH_COLLAPSE 2 /* runs of white space become one space (implies trim) */
+#define UX_RICH_FLAT     4 /* tabs and line breaks become spaces */
+#define UX_RICH_UNIFORM  8 /* keep formatting only where it is the same for all the text */
+#define UX_RICH_KEEP_NL 16 /* with COLLAPSE: line breaks stay, white space around them goes */
+/* Push a block from rich text; links are normalized as docling stores
+ * them. Returns NULL when the text is empty after the white space rules
+ * (nothing is pushed) or on OOM. */
+ux_block *ux_doc_add_rich(ux_doc *d, ux_kind kind, int level, const ux_rich *r, int ws);
+/* replace the text of b with r (same white-space rules); -1 if r is empty or memory runs out */
+int ux_block_set_rich(ux_doc *d, ux_block *b, const ux_rich *r, int ws);
+/* Normalize a link target the way docling-core's AnyUrl | Path field does. */
+void ux_url_normalize(ux_buf *out, const char *s, size_t n);
 int       ux_doc_table_alloc(ux_block *b, ux_doc *d, size_t rows, size_t cols);
 unsigned  ux_doc_new_list(ux_doc *d);
 void      ux_doc_warn(ux_doc *d, ux_code code, size_t page, const char *fmt, ...)

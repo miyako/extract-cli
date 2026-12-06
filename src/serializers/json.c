@@ -88,20 +88,65 @@ static void write_prov(ux_jw *w, const ux_block *b, size_t textlen)
     ux_jw_arr_end(w);
 }
 
+static void write_formatting(ux_jw *w, unsigned fmt, ux_str href)
+{
+    if (fmt & ~(unsigned)UX_F_CODE) {
+        ux_jw_key(w, "formatting");
+        ux_jw_obj(w);
+        ux_jw_key(w, "bold"); ux_jw_bool(w, (fmt & UX_F_BOLD) != 0);
+        ux_jw_key(w, "italic"); ux_jw_bool(w, (fmt & UX_F_ITALIC) != 0);
+        ux_jw_key(w, "underline"); ux_jw_bool(w, (fmt & UX_F_UNDERLINE) != 0);
+        ux_jw_key(w, "strikethrough"); ux_jw_bool(w, (fmt & UX_F_STRIKE) != 0);
+        ux_jw_key(w, "script");
+        ux_jw_cstr(w, (fmt & UX_F_SUB) ? "sub" : (fmt & UX_F_SUP) ? "super" : "baseline");
+        ux_jw_obj_end(w);
+    }
+    if (href.n) {
+        ux_jw_key(w, "hyperlink");
+        ux_jw_str(w, href.p, href.n);
+    }
+}
+
+static void write_code_fields(ux_jw *w, const ux_str *lang)
+{
+    const char *l = lang ? ux_code_language(lang->p, lang->n) : NULL;
+    ux_jw_key(w, "captions");
+    ux_jw_arr(w);
+    ux_jw_arr_end(w);
+    ux_jw_key(w, "references");
+    ux_jw_arr(w);
+    ux_jw_arr_end(w);
+    ux_jw_key(w, "footnotes");
+    ux_jw_arr(w);
+    ux_jw_arr_end(w);
+    ux_jw_key(w, "code_language");
+    ux_jw_cstr(w, l ? l : "unknown");
+}
+
 static void write_text(ux_jw *w, const ux_tree *t, size_t id)
 {
     const ux_node *nd = &t->nodes[id];
     const ux_block *b = nd->b;
+    ux_str text = ux_node_text(nd);
     ux_jw_obj(w);
     write_common(w, t, id);
     ux_jw_key(w, "label");
     ux_jw_cstr(w, ux_tree_label(nd));
-    write_prov(w, b, ux_utf8_count(b->text.p, b->text.n));
+    if (nd->span) { /* runs have no provenance of their own */
+        ux_jw_key(w, "prov");
+        ux_jw_arr(w);
+        ux_jw_arr_end(w);
+    } else {
+        write_prov(w, b, ux_utf8_count(text.p, text.n));
+    }
     ux_jw_key(w, "orig");
-    ux_jw_str(w, b->text.p, b->text.n);
+    ux_jw_str(w, text.p, text.n);
     ux_jw_key(w, "text");
-    ux_jw_str(w, b->text.p, b->text.n);
-    if (b->kind == UX_HEADING && b->level > 1) {
+    ux_jw_str(w, text.p, text.n);
+    write_formatting(w, ux_node_fmt(nd), ux_node_href(nd));
+    if (nd->span) {
+        if (nd->span->fmt & UX_F_CODE) write_code_fields(w, NULL);
+    } else if (b->kind == UX_HEADING && b->level > 1) {
         ux_jw_key(w, "level");
         ux_jw_int(w, b->level - 1);
     } else if (b->kind == UX_LIST_ITEM) {
@@ -113,20 +158,7 @@ static void write_text(ux_jw *w, const ux_tree *t, size_t id)
         ux_jw_key(w, "marker");
         ux_jw_cstr(w, marker);
     } else if (b->kind == UX_CODE) {
-        ux_jw_key(w, "captions");
-        ux_jw_arr(w);
-        ux_jw_arr_end(w);
-        ux_jw_key(w, "references");
-        ux_jw_arr(w);
-        ux_jw_arr_end(w);
-        ux_jw_key(w, "footnotes");
-        ux_jw_arr(w);
-        ux_jw_arr_end(w);
-        ux_jw_key(w, "code_language");
-        {
-            const char *lang = ux_code_language(b->lang.p, b->lang.n);
-            ux_jw_cstr(w, lang ? lang : "unknown");
-        }
+        write_code_fields(w, &b->lang);
     }
     ux_jw_obj_end(w);
 }
@@ -222,6 +254,14 @@ static void write_picture(ux_jw *w, const ux_tree *t, size_t id)
     for (k = 0; k < 3; k++) {
         ux_jw_key(w, empty[k]);
         ux_jw_arr(w);
+        if (k == 0 && t->nodes[id].n_children) { /* the caption */
+            char ref[48];
+            ux_tree_ref(t, t->nodes[id].children[0], ref, sizeof ref);
+            ux_jw_obj(w);
+            ux_jw_key(w, "$ref");
+            ux_jw_cstr(w, ref);
+            ux_jw_obj_end(w);
+        }
         ux_jw_arr_end(w);
     }
     ux_jw_key(w, "image");
@@ -268,7 +308,7 @@ int ux_ser_json(const ux_doc *d, const ux_ser_opts *o, ux_buf *out)
         ux_jw_obj(&w);
         write_common(&w, &t, i);
         ux_jw_key(&w, "name");
-        ux_jw_cstr(&w, "list");
+        ux_jw_cstr(&w, t.nodes[i].inline_group ? "group" : "list");
         ux_jw_key(&w, "label");
         ux_jw_cstr(&w, ux_tree_label(&t.nodes[i]));
         ux_jw_obj_end(&w);

@@ -1,5 +1,6 @@
 #include "tree.h"
 
+#include <ctype.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -46,6 +47,57 @@ static long new_node(ux_tree *t, ux_node_kind kind, const ux_block *b, long pare
     return (long)id;
 }
 
+int ux_block_mixed(const ux_block *b)
+{
+    return b && b->n_spans >= 2 && b->kind != UX_CODE && b->kind != UX_TABLE;
+}
+
+ux_str ux_node_text(const ux_node *nd)
+{
+    ux_str r;
+    if (nd->span) {
+        r.p = nd->b->text.p + nd->span->start;
+        r.n = nd->span->len;
+        return r;
+    }
+    if (nd->has_content_group || !nd->b) {
+        r.p = "";
+        r.n = 0;
+        return r;
+    }
+    return nd->b->text;
+}
+
+unsigned ux_node_fmt(const ux_node *nd)
+{
+    if (nd->span) return nd->span->fmt;
+    if (nd->b && nd->b->n_spans == 1 && nd->b->kind != UX_CODE) return nd->b->spans[0].fmt & ~(unsigned)UX_F_CODE;
+    return 0;
+}
+
+ux_str ux_node_href(const ux_node *nd)
+{
+    ux_str r = {"", 0};
+    if (nd->span) return nd->span->href;
+    if (nd->b && nd->b->n_spans == 1 && nd->b->kind != UX_CODE) return nd->b->spans[0].href;
+    return r;
+}
+
+/* the inline group of a mixed block under parent, with one text per run */
+static int add_runs(ux_tree *t, const ux_block *b, long parent)
+{
+    long g = new_node(t, N_GROUP, NULL, parent);
+    size_t k;
+    if (g < -1) return -1;
+    t->nodes[g].inline_group = 1;
+    for (k = 0; k < b->n_spans; k++) {
+        long r = new_node(t, N_TEXT, b, g);
+        if (r < -1) return -1;
+        t->nodes[r].span = &b->spans[k];
+    }
+    return 0;
+}
+
 int ux_tree_build(const ux_doc *d, ux_tree *t)
 {
     const ux_block *b;
@@ -59,8 +111,24 @@ int ux_tree_build(const ux_doc *d, ux_tree *t)
         if (b->kind == UX_PAGEBREAK) continue;
         if (b->kind != UX_LIST_ITEM) {
             depth = -1;
+            if (ux_block_mixed(b) && b->kind != UX_HEADING) { /* a paragraph of runs: the group alone */
+                if (add_runs(t, b, -1)) return -1;
+                continue;
+            }
             id = new_node(t, b->kind == UX_TABLE ? N_TABLE : b->kind == UX_PICTURE ? N_PICTURE : N_TEXT, b, -1);
             if (id < -1) return -1;
+            if (b->kind == UX_PICTURE) {
+                if (b->text.n) { /* its caption, a child text */
+                    long cid = new_node(t, N_TEXT, b, id);
+                    if (cid < -1) return -1;
+                    t->nodes[cid].caption = 1;
+                }
+                continue;
+            }
+            if (ux_block_mixed(b)) {
+                t->nodes[id].has_content_group = 1;
+                if (add_runs(t, b, id)) return -1;
+            }
             continue;
         }
         {
@@ -82,6 +150,10 @@ int ux_tree_build(const ux_doc *d, ux_tree *t)
             id = new_node(t, N_TEXT, b, grp[lv]);
             if (id < -1) return -1;
             t->nodes[id].ordinal = t->nodes[grp[lv]].n_children;
+            if (ux_block_mixed(b)) {
+                t->nodes[id].has_content_group = 1;
+                if (add_runs(t, b, id)) return -1;
+            }
             last_item[lv] = id;
         }
     }
@@ -106,7 +178,9 @@ void ux_tree_ref(const ux_tree *t, size_t node, char *buf, size_t cap)
 
 const char *ux_tree_label(const ux_node *nd)
 {
-    if (nd->kind == N_GROUP) return "list"; /* enumerated lives on the items */
+    if (nd->kind == N_GROUP) return nd->inline_group ? "inline" : "list"; /* enumerated lives on the items */
+    if (nd->span) return (nd->span->fmt & UX_F_CODE) ? "code" : "text";
+    if (nd->caption) return "caption";
     if (nd->kind == N_TABLE) return "table";
     if (nd->kind == N_PICTURE) return "picture";
     switch (nd->b->kind) {
@@ -116,8 +190,6 @@ const char *ux_tree_label(const ux_node *nd)
     default: return "text";
     }
 }
-
-#include <ctype.h>
 
 const char *ux_code_language(const char *info, size_t n)
 {
@@ -154,3 +226,28 @@ const char *ux_code_language(const char *info, size_t n)
         if (strcmp(aliases[k].alias, low) == 0) return aliases[k].label;
     return NULL;
 }
+
+/* docling-core's is_safe_hyperlink: relative, a drive letter, or an allowed scheme */
+int ux_link_safe(const ux_str *h)
+{
+    static const char *const ok[] = {"http", "https", "ftp", "ftps", "sftp", "mailto", "tel", "file", NULL};
+    char sc[16];
+    size_t i = 0, k = 0;
+    while (i < h->n && (unsigned char)h->p[i] <= 0x20) i++;
+    if (i >= h->n || !isalpha((unsigned char)h->p[i])) return 1;
+    while (i < h->n && (isalnum((unsigned char)h->p[i]) || h->p[i] == '+' || h->p[i] == '.' || h->p[i] == '-' ||
+                        h->p[i] == '\t' || h->p[i] == '\r' || h->p[i] == '\n')) {
+        if (h->p[i] != '\t' && h->p[i] != '\r' && h->p[i] != '\n') {
+            if (k + 1 >= sizeof sc) return 0;
+            sc[k++] = (char)tolower((unsigned char)h->p[i]);
+        }
+        i++;
+    }
+    if (i >= h->n || h->p[i] != ':') return 1;
+    sc[k] = '\0';
+    if (k == 1) return 1;
+    for (i = 0; ok[i]; i++)
+        if (!strcmp(sc, ok[i])) return 1;
+    return 0;
+}
+

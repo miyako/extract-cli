@@ -21,16 +21,16 @@
         "$ref": "#/texts/0"
       },
       {
-        "$ref": "#/texts/1"
+        "$ref": "#/groups/0"
       },
       {
-        "$ref": "#/groups/0"
+        "$ref": "#/groups/1"
       },
       {
         "$ref": "#/tables/0"
       },
       {
-        "$ref": "#/texts/3"
+        "$ref": "#/texts/5"
       }
     ],
     "content_layer": "body",
@@ -45,7 +45,27 @@
       },
       "children": [
         {
+          "$ref": "#/texts/1"
+        },
+        {
           "$ref": "#/texts/2"
+        },
+        {
+          "$ref": "#/texts/3"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/1",
+      "parent": {
+        "$ref": "#/body"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/4"
         }
       ],
       "content_layer": "body",
@@ -69,19 +89,50 @@
     {
       "self_ref": "#/texts/1",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/groups/0"
       },
       "children": [],
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "Para a_b star & < > \"q\" 'a' \\ back #hash 1. notlist",
-      "text": "Para a_b star & < > \"q\" 'a' \\ back #hash 1. notlist"
+      "orig": "Para a_b ",
+      "text": "Para a_b "
     },
     {
       "self_ref": "#/texts/2",
       "parent": {
         "$ref": "#/groups/0"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "star ",
+      "text": "star ",
+      "formatting": {
+        "bold": false,
+        "italic": true,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/3",
+      "parent": {
+        "$ref": "#/groups/0"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "& < > \"q\" 'a' \\ back #hash 1. notlist",
+      "text": "& < > \"q\" 'a' \\ back #hash 1. notlist"
+    },
+    {
+      "self_ref": "#/texts/4",
+      "parent": {
+        "$ref": "#/groups/1"
       },
       "children": [],
       "content_layer": "body",
@@ -93,7 +144,7 @@
       "marker": "-"
     },
     {
-      "self_ref": "#/texts/3",
+      "self_ref": "#/texts/5",
       "parent": {
         "$ref": "#/body"
       },

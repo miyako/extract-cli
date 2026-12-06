@@ -16,6 +16,10 @@ typedef struct {
     size_t          n_children, cap_children;
     int             ordered; /* groups: ordered list */
     size_t          ordinal; /* list items: 1-based position in their list */
+    int             inline_group; /* groups: an inline group (formatted runs) */
+    const ux_span  *span;    /* texts: a run of b's text (inside an inline group) */
+    int             caption;      /* texts: the caption of its parent picture */
+    int             has_content_group; /* texts: text is the first child, an inline group */
 } ux_node;
 
 typedef struct {
@@ -31,6 +35,14 @@ void ux_tree_free(ux_tree *t);
 /* "#/texts/3" etc. into buf (>= 32 bytes) */
 void ux_tree_ref(const ux_tree *t, size_t node, char *buf, size_t cap);
 const char *ux_tree_label(const ux_node *nd);
+/* A block whose runs differ: written as an inline group of runs. */
+int ux_block_mixed(const ux_block *b);
+/* The text, formatting and link of a text node: a run, an item whose
+ * content is an inline group (empty text), or a whole block. */
+ux_str ux_node_text(const ux_node *nd);
+unsigned ux_node_fmt(const ux_node *nd);
+int ux_link_safe(const ux_str *h);
+ux_str ux_node_href(const ux_node *nd);
 
 
 /* Map a code fence info string to docling's CodeLanguageLabel value, or

@@ -135,8 +135,8 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "Hello Bob, the meeting moves to Friday & room 5.",
-      "text": "Hello Bob, the meeting moves to Friday & room 5."
+      "orig": "Hello **Bob**, the meeting moves to *Friday* & room 5.",
+      "text": "Hello **Bob**, the meeting moves to *Friday* & room 5."
     },
     {
       "self_ref": "#/texts/7",

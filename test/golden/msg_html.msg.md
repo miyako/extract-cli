@@ -10,7 +10,7 @@ Date: 2026-06-02T01:30:00+00:00
 
 # Q3 review
 
-Hello Bob, the meeting moves to Friday &amp; room 5.
+Hello **Bob**, the meeting moves to *Friday* &amp; room 5.
 
 - Agenda: budget  
 - Notes: snake\_case names

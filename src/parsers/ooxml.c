@@ -262,6 +262,7 @@ typedef struct {
     int   num_id;   /* style-level numbering */
     int   code;     /* code-like style (e.g. "HTML Preformatted") */
     int   list_depth; /* "List Bullet 3" -> 2 */
+    int   bold;       /* rPr/b set on the style */
 } dx_style;
 
 typedef struct {
@@ -283,6 +284,8 @@ typedef struct {
     /* list continuity */
     int       last_num_id;
     unsigned  list_id;
+    const ox_rel *rels; /* of the main part, for hyperlinks */
+    size_t    n_rels;
 } dx_ctx;
 
 static int heading_from_name(const char *name)
@@ -346,6 +349,8 @@ static void dx_read_styles(dx_ctx *c, const char *path)
                 cur->level = l >= 0 && l < 9 ? (int)l + 2 : 0;
             } else if (ux_xml_is(&x, "numId")) {
                 cur->num_id = (int)attr_long(&x, "val", &v, 0);
+            } else if (ux_xml_is(&x, "b") && x.depth == depth_style + 2) { /* style/rPr/b */
+                cur->bold = attr_bool(&x, "val", &v, 1);
             }
         }
     }
@@ -377,6 +382,18 @@ static int dx_style_level(dx_ctx *c, const char *id, int *num_id, int *code, int
         s = s->based_on ? dx_find_style(c, s->based_on) : NULL;
     }
     return level;
+}
+
+/* docling reports every run of a paragraph whose style chain is bold as bold */
+static int dx_style_bold(dx_ctx *c, const char *id)
+{
+    dx_style *s = dx_find_style(c, id);
+    int guard = 0;
+    while (s && guard++ < 16) {
+        if (s->bold) return 1;
+        s = s->based_on ? dx_find_style(c, s->based_on) : NULL;
+    }
+    return 0;
 }
 
 static void dx_read_numbering(dx_ctx *c, const char *path)
@@ -449,10 +466,56 @@ static int dx_ordered(dx_ctx *c, int num_id, int ilvl)
 #define DX_MAX_PARA 8
 
 typedef struct {
-    ux_buf text;
-    char   style[64];
-    int    num_id, ilvl, has_num, outline;
+    ux_buf  text;
+    ux_rich rich;      /* the same text as formatted runs */
+    char    style[64];
+    int     num_id, ilvl, has_num, outline;
+    int     mark_bold; /* pPr/rPr/b */
+    int     bold_all;  /* -1 not yet known */
+    unsigned prev_fmt; /* formatting a run of white space takes */
 } dx_para;
+
+/* run and hyperlink state inside a paragraph */
+typedef struct {
+    unsigned    fmt;        /* of the current run */
+    const char *href;       /* current hyperlink target, NULL if none */
+    int         link_fmt_set;
+    unsigned    link_fmt;   /* a hyperlink takes the formatting of its first run */
+    int         math;       /* inside m:oMath: no formatting */
+} dx_run;
+
+static int all_space(const char *s, size_t n)
+{
+    size_t i;
+    for (i = 0; i < n; i++)
+        if (!ux_is_space((unsigned char)s[i])) return 0;
+    return 1;
+}
+
+static void dx_put(dx_ctx *c, dx_para *pp, dx_run *r, const char *s, size_t n)
+{
+    unsigned f = r->fmt;
+    if (!n) return;
+    ux_buf_put(&pp->text, s, n);
+    if (r->math) {
+        ux_rich_put(&pp->rich, s, n, 0, r->href, r->href ? strlen(r->href) : 0);
+        return;
+    }
+    if (pp->bold_all < 0) pp->bold_all = pp->mark_bold || (pp->style[0] && dx_style_bold(c, pp->style));
+    if (pp->bold_all) f |= UX_F_BOLD;
+    if (r->href) {
+        if (!r->link_fmt_set) {
+            r->link_fmt = f;
+            r->link_fmt_set = 1;
+        }
+        ux_rich_put(&pp->rich, s, n, r->link_fmt, r->href, strlen(r->href));
+        return;
+    }
+    /* white space does not change the formatting of a group of runs */
+    if (all_space(s, n)) f = pp->prev_fmt;
+    else pp->prev_fmt = f;
+    ux_rich_put(&pp->rich, s, n, f, NULL, 0);
+}
 
 /* One table being built: only the outermost table is materialized; nested
  * tables write their text into the current outer cell. */
@@ -485,6 +548,14 @@ static void dx_end_cell(dx_ctx *c, dx_table *t)
     ux_buf_reset(&t->cell);
 }
 
+static int dx_has_format(const dx_para *pp)
+{
+    size_t k;
+    for (k = 0; k < pp->rich.n_runs; k++)
+        if (pp->rich.runs[k].fmt || pp->rich.runs[k].href_len) return 1;
+    return 0;
+}
+
 static void dx_emit_para(dx_ctx *c, dx_para *pp, dx_table *t)
 {
     ux_doc *d = c->p->doc;
@@ -512,8 +583,9 @@ static void dx_emit_para(dx_ctx *c, dx_para *pp, dx_table *t)
         int num_id = pp->has_num ? pp->num_id : style_num;
         if (num_id > 0) {
             int ilvl = pp->ilvl > 0 ? pp->ilvl : style_depth;
-            b = add_trimmed(d, UX_LIST_ITEM, ilvl < 0 ? 0 : (ilvl > 8 ? 8 : ilvl), pp->text.p ? pp->text.p : "",
-                            pp->text.n);
+            ilvl = ilvl < 0 ? 0 : (ilvl > 8 ? 8 : ilvl);
+            if (dx_has_format(pp)) b = ux_doc_add_rich(d, UX_LIST_ITEM, ilvl, &pp->rich, UX_RICH_TRIM | UX_RICH_FLAT);
+            else b = add_trimmed(d, UX_LIST_ITEM, ilvl, pp->text.p ? pp->text.p : "", pp->text.n);
             if (b) {
                 /* consecutive list paragraphs form one list, even across numIds
                  * ("List Bullet" followed by "List Bullet 2") */
@@ -531,7 +603,8 @@ static void dx_emit_para(dx_ctx *c, dx_para *pp, dx_table *t)
             return;
         }
     }
-    b = add_trimmed(d, code ? UX_CODE : UX_PARAGRAPH, 0, pp->text.p ? pp->text.p : "", pp->text.n);
+    if (!code && dx_has_format(pp)) b = ux_doc_add_rich(d, UX_PARAGRAPH, 0, &pp->rich, UX_RICH_TRIM);
+    else b = add_trimmed(d, code ? UX_CODE : UX_PARAGRAPH, 0, pp->text.p ? pp->text.p : "", pp->text.n);
     if (b) c->last_num_id = 0;
 }
 
@@ -546,13 +619,21 @@ static int dx_body(dx_ctx *c, const char *path)
     dx_table tbl;
     int tbl_depth = 0;   /* nesting of w:tbl */
     int in_ppr = 0, ppr_depth = 0;
+    int in_rpr = 0, rpr_depth = 0, link_depth = 0;
+    dx_run run;
+    ux_buf href;
 
     ux_buf_init(&b);
     ux_buf_init(&v);
     if ((rc = read_part(p, path, &b)) != 0) { ux_buf_free(&b); return rc; }
     memset(&tbl, 0, sizeof tbl);
     ux_buf_init(&tbl.cell);
-    for (i = 0; i < DX_MAX_PARA; i++) ux_buf_init(&paras[i].text);
+    for (i = 0; i < DX_MAX_PARA; i++) {
+        ux_buf_init(&paras[i].text);
+        ux_rich_init(&paras[i].rich);
+    }
+    memset(&run, 0, sizeof run);
+    ux_buf_init(&href);
     ux_xml_init(&x, b.p, b.n, p->o->max_depth > 0 ? p->o->max_depth * 4 : 256);
 
     while ((ev = ux_xml_next(&x)) != UX_XML_EOF) {
@@ -562,12 +643,33 @@ static int dx_body(dx_ctx *c, const char *path)
             break;
         }
         if (ev == UX_XML_TEXT) {
-            if (in_t && pp) ux_buf_put(&pp->text, x.text.p, x.text.n);
+            if (in_t && pp) dx_put(c, pp, &run, x.text.p, x.text.n);
             continue;
         }
         if (ev == UX_XML_START) {
+            if (pp && np <= DX_MAX_PARA && !in_ppr && ux_xml_is(&x, "rPr")) { /* run properties */
+                in_rpr = 1;
+                rpr_depth = x.depth;
+                continue;
+            }
+            if (in_rpr) {
+                if (ux_xml_is(&x, "b")) {
+                    if (attr_bool(&x, "val", &v, 1)) run.fmt |= UX_F_BOLD;
+                } else if (ux_xml_is(&x, "i")) {
+                    if (attr_bool(&x, "val", &v, 1)) run.fmt |= UX_F_ITALIC;
+                } else if (ux_xml_is(&x, "strike")) {
+                    if (attr_bool(&x, "val", &v, 1)) run.fmt |= UX_F_STRIKE;
+                } else if (ux_xml_is(&x, "u")) {
+                    if (!(ux_xml_attr(&x, "val", &v) && !strcmp(v.p, "none"))) run.fmt |= UX_F_UNDERLINE;
+                } else if (ux_xml_is(&x, "vertAlign") && ux_xml_attr(&x, "val", &v)) {
+                    if (!strcmp(v.p, "subscript")) run.fmt |= UX_F_SUB;
+                    else if (!strcmp(v.p, "superscript")) run.fmt |= UX_F_SUP;
+                }
+                if (!x.empty) ux_xml_skip(&x);
+                continue;
+            }
             if (ux_xml_is(&x, "Fallback") || ux_xml_is(&x, "delText") || ux_xml_is(&x, "instrText") ||
-                ux_xml_is(&x, "rPr") || ux_xml_is(&x, "sectPr") || ux_xml_is(&x, "del") ||
+                (ux_xml_is(&x, "rPr") && !in_ppr) || ux_xml_is(&x, "sectPr") || ux_xml_is(&x, "del") ||
                 ux_xml_is(&x, "moveFrom") || ux_xml_is(&x, "tblPr") || ux_xml_is(&x, "tblGrid")) {
                 ux_xml_skip(&x);
                 continue;
@@ -580,6 +682,14 @@ static int dx_body(dx_ctx *c, const char *path)
                     q->num_id = q->ilvl = 0;
                     q->has_num = 0;
                     q->outline = -1;
+                    q->mark_bold = 0;
+                    q->bold_all = -1;
+                    q->prev_fmt = 0;
+                    ux_rich_reset(&q->rich);
+                    if (np == 1) { /* runs and links do not cross paragraphs */
+                        memset(&run, 0, sizeof run);
+                        link_depth = 0;
+                    }
                 } else {
                     np++; /* too deep: text goes nowhere */
                 }
@@ -620,27 +730,66 @@ static int dx_body(dx_ctx *c, const char *path)
                 else if (ux_xml_is(&x, "numId")) { pp->num_id = (int)attr_long(&x, "val", &v, 0); pp->has_num = 1; }
                 else if (ux_xml_is(&x, "ilvl")) pp->ilvl = (int)attr_long(&x, "val", &v, 0);
                 else if (ux_xml_is(&x, "outlineLvl")) pp->outline = (int)attr_long(&x, "val", &v, -1);
-                else if (ux_xml_is(&x, "rPr")) ux_xml_skip(&x);
+                else if (ux_xml_is(&x, "rPr")) { /* the paragraph mark: its bold applies to all runs */
+                    int ev2, d0 = x.depth;
+                    if (x.empty) continue;
+                    while ((ev2 = ux_xml_next(&x)) != UX_XML_EOF && ev2 != UX_XML_ERROR) {
+                        if (ev2 == UX_XML_END && x.depth < d0) break;
+                        if (ev2 == UX_XML_START && ux_xml_is(&x, "b") && x.depth == d0 + 1)
+                            pp->mark_bold = attr_bool(&x, "val", &v, 1);
+                    }
+                }
+                continue;
+            }
+            if (ux_xml_is(&x, "r")) { run.fmt = 0; continue; }
+            if (ux_xml_is(&x, "oMath") && !x.empty) { run.math++; continue; }
+            if (ux_xml_is(&x, "hyperlink")) {
+                const ox_rel *rel;
+                if (link_depth++) continue; /* nested links keep the outer one */
+                run.href = NULL;
+                run.link_fmt_set = 0;
+                if (ux_xml_pattr(&x, "id", &v) && (rel = rel_by_id(c->rels, c->n_rels, v.p)) != NULL &&
+                    rel->external && rel->target[0]) {
+                    ux_buf_reset(&href);
+                    ux_buf_puts(&href, rel->target);
+                    if (ux_xml_attr(&x, "anchor", &v) && v.n) {
+                        ux_buf_putc(&href, '#');
+                        ux_buf_put(&href, v.p, v.n);
+                    }
+                    run.href = href.p;
+                }
                 continue;
             }
             if (ux_xml_is(&x, "t")) { in_t = !x.empty; continue; }
-            if (ux_xml_is(&x, "tab") || ux_xml_is(&x, "ptab")) { ux_buf_putc(&pp->text, '\t'); continue; }
+            if (ux_xml_is(&x, "tab") || ux_xml_is(&x, "ptab")) { dx_put(c, pp, &run, "\t", 1); continue; }
             if (ux_xml_is(&x, "br") || ux_xml_is(&x, "cr")) {
-                if (!(ux_xml_attr(&x, "type", &v) && !strcmp(v.p, "page"))) ux_buf_putc(&pp->text, '\n');
+                if (!(ux_xml_attr(&x, "type", &v) && !strcmp(v.p, "page"))) dx_put(c, pp, &run, "\n", 1);
                 continue;
             }
-            if (ux_xml_is(&x, "noBreakHyphen")) { ux_buf_putc(&pp->text, '-'); continue; }
+            if (ux_xml_is(&x, "noBreakHyphen")) { dx_put(c, pp, &run, "-", 1); continue; }
             if (ux_xml_is(&x, "sym") && ux_xml_attr(&x, "char", &v)) {
                 unsigned long cp = strtoul(v.p, NULL, 16);
                 if (cp >= 0xF000 && cp <= 0xF0FF) cp -= 0xF000; /* symbol-font private use */
-                if (cp >= 0x20) ux_utf8_put(&pp->text, (uint32_t)cp);
+                if (cp >= 0x20) {
+                    ux_buf u;
+                    ux_buf_init(&u);
+                    ux_utf8_put(&u, (uint32_t)cp);
+                    dx_put(c, pp, &run, u.p, u.n);
+                    ux_buf_free(&u);
+                }
                 continue;
             }
             continue;
         }
         /* END */
         if (in_ppr && x.depth < ppr_depth) in_ppr = 0;
+        if (in_rpr && x.depth < rpr_depth) in_rpr = 0;
         if (ux_xml_is(&x, "t")) { in_t = 0; continue; }
+        if (ux_xml_is(&x, "oMath") && run.math) { run.math--; continue; }
+        if (ux_xml_is(&x, "hyperlink") && link_depth) {
+            if (--link_depth == 0) run.href = NULL;
+            continue;
+        }
         if (ux_xml_is(&x, "p") && np) {
             if (np <= DX_MAX_PARA) {
                 dx_para *q = &paras[np - 1];
@@ -663,7 +812,11 @@ static int dx_body(dx_ctx *c, const char *path)
         }
     }
     ux_xml_free(&x);
-    for (i = 0; i < DX_MAX_PARA; i++) ux_buf_free(&paras[i].text);
+    for (i = 0; i < DX_MAX_PARA; i++) {
+        ux_buf_free(&paras[i].text);
+        ux_rich_free(&paras[i].rich);
+    }
+    ux_buf_free(&href);
     ux_buf_free(&tbl.cell);
     ux_buf_free(&b);
     ux_buf_free(&v);
@@ -686,6 +839,8 @@ int ux_parse_docx(const uint8_t *data, size_t len, const ux_parse_opts *o, ux_do
     nr = read_rels(&p, mainp, &rels);
     if ((r = rel_by_type(rels, nr, "/styles")) != NULL && ux_zip_find(&p.zip, r->target)) dx_read_styles(&c, r->target);
     if ((r = rel_by_type(rels, nr, "/numbering")) != NULL && ux_zip_find(&p.zip, r->target)) dx_read_numbering(&c, r->target);
+    c.rels = rels;
+    c.n_rels = nr;
     rc = dx_body(&c, mainp);
     ux_zip_close(&p.zip);
     return rc;

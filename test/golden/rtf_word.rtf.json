@@ -24,13 +24,7 @@
         "$ref": "#/texts/1"
       },
       {
-        "$ref": "#/texts/2"
-      },
-      {
-        "$ref": "#/texts/3"
-      },
-      {
-        "$ref": "#/texts/4"
+        "$ref": "#/groups/0"
       },
       {
         "$ref": "#/texts/5"
@@ -39,25 +33,31 @@
         "$ref": "#/texts/6"
       },
       {
-        "$ref": "#/texts/7"
+        "$ref": "#/groups/1"
       },
       {
-        "$ref": "#/groups/0"
+        "$ref": "#/texts/10"
+      },
+      {
+        "$ref": "#/texts/11"
       },
       {
         "$ref": "#/groups/2"
       },
       {
-        "$ref": "#/texts/13"
-      },
-      {
-        "$ref": "#/groups/3"
-      },
-      {
         "$ref": "#/groups/4"
       },
       {
-        "$ref": "#/texts/16"
+        "$ref": "#/texts/17"
+      },
+      {
+        "$ref": "#/groups/5"
+      },
+      {
+        "$ref": "#/groups/6"
+      },
+      {
+        "$ref": "#/texts/20"
       },
       {
         "$ref": "#/tables/0"
@@ -66,13 +66,13 @@
         "$ref": "#/pictures/0"
       },
       {
-        "$ref": "#/texts/17"
+        "$ref": "#/texts/21"
       },
       {
-        "$ref": "#/texts/18"
+        "$ref": "#/texts/22"
       },
       {
-        "$ref": "#/texts/19"
+        "$ref": "#/texts/23"
       }
     ],
     "content_layer": "body",
@@ -87,6 +87,29 @@
       },
       "children": [
         {
+          "$ref": "#/texts/2"
+        },
+        {
+          "$ref": "#/texts/3"
+        },
+        {
+          "$ref": "#/texts/4"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/1",
+      "parent": {
+        "$ref": "#/body"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/7"
+        },
+        {
           "$ref": "#/texts/8"
         },
         {
@@ -94,22 +117,8 @@
         }
       ],
       "content_layer": "body",
-      "name": "list",
-      "label": "list"
-    },
-    {
-      "self_ref": "#/groups/1",
-      "parent": {
-        "$ref": "#/texts/9"
-      },
-      "children": [
-        {
-          "$ref": "#/texts/10"
-        }
-      ],
-      "content_layer": "body",
-      "name": "list",
-      "label": "list"
+      "name": "group",
+      "label": "inline"
     },
     {
       "self_ref": "#/groups/2",
@@ -118,10 +127,10 @@
       },
       "children": [
         {
-          "$ref": "#/texts/11"
+          "$ref": "#/texts/12"
         },
         {
-          "$ref": "#/texts/12"
+          "$ref": "#/texts/13"
         }
       ],
       "content_layer": "body",
@@ -131,7 +140,7 @@
     {
       "self_ref": "#/groups/3",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/texts/13"
       },
       "children": [
         {
@@ -150,6 +159,37 @@
       "children": [
         {
           "$ref": "#/texts/15"
+        },
+        {
+          "$ref": "#/texts/16"
+        }
+      ],
+      "content_layer": "body",
+      "name": "list",
+      "label": "list"
+    },
+    {
+      "self_ref": "#/groups/5",
+      "parent": {
+        "$ref": "#/body"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/18"
+        }
+      ],
+      "content_layer": "body",
+      "name": "list",
+      "label": "list"
+    },
+    {
+      "self_ref": "#/groups/6",
+      "parent": {
+        "$ref": "#/body"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/19"
         }
       ],
       "content_layer": "body",
@@ -186,17 +226,48 @@
     {
       "self_ref": "#/texts/2",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/groups/0"
       },
       "children": [],
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "Plain text with italic, a {brace}, a backslash \\ and an em dash—here.",
-      "text": "Plain text with italic, a {brace}, a backslash \\ and an em dash—here."
+      "orig": "Plain text with ",
+      "text": "Plain text with "
     },
     {
       "self_ref": "#/texts/3",
+      "parent": {
+        "$ref": "#/groups/0"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "italic",
+      "text": "italic",
+      "formatting": {
+        "bold": false,
+        "italic": true,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/4",
+      "parent": {
+        "$ref": "#/groups/0"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": ", a {brace}, a backslash \\ and an em dash—here.",
+      "text": ", a {brace}, a backslash \\ and an em dash—here."
+    },
+    {
+      "self_ref": "#/texts/5",
       "parent": {
         "$ref": "#/body"
       },
@@ -208,7 +279,7 @@
       "text": "Line one\nline two\ttabbed."
     },
     {
-      "self_ref": "#/texts/4",
+      "self_ref": "#/texts/6",
       "parent": {
         "$ref": "#/body"
       },
@@ -220,19 +291,51 @@
       "text": "Accents: café, €uro, 日 and 😀 done."
     },
     {
-      "self_ref": "#/texts/5",
+      "self_ref": "#/texts/7",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/groups/1"
       },
       "children": [],
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "A link: example site and a page 3.",
-      "text": "A link: example site and a page 3."
+      "orig": "A link: ",
+      "text": "A link: "
     },
     {
-      "self_ref": "#/texts/6",
+      "self_ref": "#/texts/8",
+      "parent": {
+        "$ref": "#/groups/1"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "example site",
+      "text": "example site",
+      "formatting": {
+        "bold": false,
+        "italic": false,
+        "underline": true,
+        "strikethrough": false,
+        "script": "baseline"
+      },
+      "hyperlink": "https://example.com/"
+    },
+    {
+      "self_ref": "#/texts/9",
+      "parent": {
+        "$ref": "#/groups/1"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": " and a page 3.",
+      "text": " and a page 3."
+    },
+    {
+      "self_ref": "#/texts/10",
       "parent": {
         "$ref": "#/body"
       },
@@ -244,7 +347,7 @@
       "text": "Note here."
     },
     {
-      "self_ref": "#/texts/7",
+      "self_ref": "#/texts/11",
       "parent": {
         "$ref": "#/body"
       },
@@ -257,9 +360,9 @@
       "level": 2
     },
     {
-      "self_ref": "#/texts/8",
+      "self_ref": "#/texts/12",
       "parent": {
-        "$ref": "#/groups/0"
+        "$ref": "#/groups/2"
       },
       "children": [],
       "content_layer": "body",
@@ -271,13 +374,13 @@
       "marker": "-"
     },
     {
-      "self_ref": "#/texts/9",
+      "self_ref": "#/texts/13",
       "parent": {
-        "$ref": "#/groups/0"
+        "$ref": "#/groups/2"
       },
       "children": [
         {
-          "$ref": "#/groups/1"
+          "$ref": "#/groups/3"
         }
       ],
       "content_layer": "body",
@@ -289,60 +392,6 @@
       "marker": "-"
     },
     {
-      "self_ref": "#/texts/10",
-      "parent": {
-        "$ref": "#/groups/1"
-      },
-      "children": [],
-      "content_layer": "body",
-      "label": "list_item",
-      "prov": [],
-      "orig": "Nested bullet",
-      "text": "Nested bullet",
-      "enumerated": false,
-      "marker": "-"
-    },
-    {
-      "self_ref": "#/texts/11",
-      "parent": {
-        "$ref": "#/groups/2"
-      },
-      "children": [],
-      "content_layer": "body",
-      "label": "list_item",
-      "prov": [],
-      "orig": "Step one",
-      "text": "Step one",
-      "enumerated": true,
-      "marker": "1."
-    },
-    {
-      "self_ref": "#/texts/12",
-      "parent": {
-        "$ref": "#/groups/2"
-      },
-      "children": [],
-      "content_layer": "body",
-      "label": "list_item",
-      "prov": [],
-      "orig": "Step two",
-      "text": "Step two",
-      "enumerated": true,
-      "marker": "2."
-    },
-    {
-      "self_ref": "#/texts/13",
-      "parent": {
-        "$ref": "#/body"
-      },
-      "children": [],
-      "content_layer": "body",
-      "label": "text",
-      "prov": [],
-      "orig": "Between lists.",
-      "text": "Between lists."
-    },
-    {
       "self_ref": "#/texts/14",
       "parent": {
         "$ref": "#/groups/3"
@@ -351,8 +400,8 @@
       "content_layer": "body",
       "label": "list_item",
       "prov": [],
-      "orig": "Old bullet",
-      "text": "Old bullet",
+      "orig": "Nested bullet",
+      "text": "Nested bullet",
       "enumerated": false,
       "marker": "-"
     },
@@ -365,13 +414,67 @@
       "content_layer": "body",
       "label": "list_item",
       "prov": [],
+      "orig": "Step one",
+      "text": "Step one",
+      "enumerated": true,
+      "marker": "1."
+    },
+    {
+      "self_ref": "#/texts/16",
+      "parent": {
+        "$ref": "#/groups/4"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "list_item",
+      "prov": [],
+      "orig": "Step two",
+      "text": "Step two",
+      "enumerated": true,
+      "marker": "2."
+    },
+    {
+      "self_ref": "#/texts/17",
+      "parent": {
+        "$ref": "#/body"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "Between lists.",
+      "text": "Between lists."
+    },
+    {
+      "self_ref": "#/texts/18",
+      "parent": {
+        "$ref": "#/groups/5"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "list_item",
+      "prov": [],
+      "orig": "Old bullet",
+      "text": "Old bullet",
+      "enumerated": false,
+      "marker": "-"
+    },
+    {
+      "self_ref": "#/texts/19",
+      "parent": {
+        "$ref": "#/groups/6"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "list_item",
+      "prov": [],
       "orig": "Old number",
       "text": "Old number",
       "enumerated": true,
       "marker": "1."
     },
     {
-      "self_ref": "#/texts/16",
+      "self_ref": "#/texts/20",
       "parent": {
         "$ref": "#/body"
       },
@@ -384,7 +487,7 @@
       "level": 2
     },
     {
-      "self_ref": "#/texts/17",
+      "self_ref": "#/texts/21",
       "parent": {
         "$ref": "#/body"
       },
@@ -396,7 +499,7 @@
       "text": "A quoted remark."
     },
     {
-      "self_ref": "#/texts/18",
+      "self_ref": "#/texts/22",
       "parent": {
         "$ref": "#/body"
       },
@@ -408,7 +511,7 @@
       "text": "Visible end."
     },
     {
-      "self_ref": "#/texts/19",
+      "self_ref": "#/texts/23",
       "parent": {
         "$ref": "#/body"
       },

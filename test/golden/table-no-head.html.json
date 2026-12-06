@@ -36,10 +36,10 @@
         "$ref": "#/texts/4"
       },
       {
-        "$ref": "#/texts/5"
+        "$ref": "#/groups/0"
       },
       {
-        "$ref": "#/groups/0"
+        "$ref": "#/groups/1"
       }
     ],
     "content_layer": "body",
@@ -54,10 +54,30 @@
       },
       "children": [
         {
+          "$ref": "#/texts/5"
+        },
+        {
           "$ref": "#/texts/6"
         },
         {
           "$ref": "#/texts/7"
+        }
+      ],
+      "content_layer": "body",
+      "name": "group",
+      "label": "inline"
+    },
+    {
+      "self_ref": "#/groups/1",
+      "parent": {
+        "$ref": "#/body"
+      },
+      "children": [
+        {
+          "$ref": "#/texts/8"
+        },
+        {
+          "$ref": "#/texts/9"
         }
       ],
       "content_layer": "body",
@@ -131,19 +151,50 @@
     {
       "self_ref": "#/texts/5",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/groups/0"
       },
       "children": [],
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "Second one <not a tag> © &unknown; ©",
-      "text": "Second one <not a tag> © &unknown; ©"
+      "orig": "Second ",
+      "text": "Second "
     },
     {
       "self_ref": "#/texts/6",
       "parent": {
         "$ref": "#/groups/0"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "one ",
+      "text": "one ",
+      "formatting": {
+        "bold": false,
+        "italic": true,
+        "underline": false,
+        "strikethrough": false,
+        "script": "baseline"
+      }
+    },
+    {
+      "self_ref": "#/texts/7",
+      "parent": {
+        "$ref": "#/groups/0"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "text",
+      "prov": [],
+      "orig": "<not a tag> © &unknown; ©",
+      "text": "<not a tag> © &unknown; ©"
+    },
+    {
+      "self_ref": "#/texts/8",
+      "parent": {
+        "$ref": "#/groups/1"
       },
       "children": [],
       "content_layer": "body",
@@ -155,9 +206,9 @@
       "marker": "1."
     },
     {
-      "self_ref": "#/texts/7",
+      "self_ref": "#/texts/9",
       "parent": {
-        "$ref": "#/groups/0"
+        "$ref": "#/groups/1"
       },
       "children": [],
       "content_layer": "body",

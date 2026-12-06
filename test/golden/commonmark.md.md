@@ -1,6 +1,6 @@
 # Title
 
-Intro paragraph with bold, emph, code, a link and snake\_case\_name. Second line of same paragraph.
+Intro paragraph with **bold**, *emph*, `code`, a [link](http://x.y/) and snake\_case\_name. Second line of same paragraph.
 
 ## Section 1
 

@@ -42,7 +42,8 @@ enum {
     D_LISTOVR,
     D_PN,         /* old paragraph numbering */
     D_UPR,        /* \upr: the ANSI alternative of a \ud group */
-    D_HTMLTAG     /* \*\htmltag in an HTML-encapsulating document */
+    D_HTMLTAG,    /* \*\htmltag in an HTML-encapsulating document */
+    D_FLDINST     /* field instructions: a HYPERLINK target */
 };
 
 typedef struct {
@@ -52,6 +53,9 @@ typedef struct {
 typedef struct {
     int    dest;
     int    font, cp, uc, hidden, htmlrtf;
+    unsigned fmt;          /* UX_F_* character formatting */
+    size_t hoff, hlen;     /* hyperlink of the text, in rtf_ctx.hrefs */
+    size_t fhoff, fhlen;   /* target read from the field instructions */
     int    owner; /* stack index whose paragraph properties apply */
     rtf_pp pp;
 } rtf_state;
@@ -100,6 +104,11 @@ typedef struct {
     ux_buf raw;  /* bytes waiting for codepage decoding */
     int raw_cp;
     ux_buf para; /* current paragraph, UTF-8 */
+    unsigned raw_fmt;
+    size_t raw_hoff, raw_hlen;
+    struct rtf_mark { size_t pos, hoff, hlen; unsigned fmt; } *marks; /* formatting changes in para */
+    size_t n_marks, cap_marks;
+    ux_buf hrefs, fld;
     int picture;
     unsigned list_id;
     int in_list, list_ordered;
@@ -125,9 +134,47 @@ static void end_style(rtf_ctx *c);
 
 /* ------------------------------------------------------------ text */
 
+/* the formatting in force from the current end of para on */
+static void para_note(rtf_ctx *c, unsigned fmt, size_t hoff, size_t hlen)
+{
+    struct rtf_mark *m;
+    if (c->html) return;
+    if (c->n_marks) {
+        m = &c->marks[c->n_marks - 1];
+        if (m->fmt == fmt && m->hlen == hlen && m->hoff == hoff) return;
+        if (m->pos == c->para.n) {
+            m->fmt = fmt;
+            m->hoff = hoff;
+            m->hlen = hlen;
+            return;
+        }
+    } else if (!fmt && !hlen) {
+        return;
+    }
+    if (c->n_marks == c->cap_marks) {
+        size_t nc = c->cap_marks ? c->cap_marks * 2 : 16;
+        struct rtf_mark *nm = (struct rtf_mark *)realloc(c->marks, nc * sizeof *nm);
+        if (!nm) return; /* formatting is lost, the text is kept */
+        c->marks = nm;
+        c->cap_marks = nc;
+    }
+    m = &c->marks[c->n_marks++];
+    m->pos = c->para.n;
+    m->fmt = fmt;
+    m->hoff = hoff;
+    m->hlen = hlen;
+}
+
+static void para_reset(rtf_ctx *c)
+{
+    ux_buf_reset(&c->para);
+    c->n_marks = 0;
+}
+
 static void flush_raw(rtf_ctx *c)
 {
     if (!c->raw.n) return;
+    para_note(c, c->raw_fmt, c->raw_hoff, c->raw_hlen);
     ux_cp_decode(&c->para, (const uint8_t *)c->raw.p, c->raw.n, c->raw_cp);
     ux_buf_reset(&c->raw);
 }
@@ -151,13 +198,21 @@ static void put_byte(rtf_ctx *c, uint8_t b)
         }
         return;
     }
+    if (s->dest == D_FLDINST) {
+        ux_buf_putc(&c->fld, (char)b);
+        return;
+    }
     if (!text_dest(c)) return;
     if (c->high_surrogate) {
         ux_utf8_put(&c->para, 0xFFFD);
         c->high_surrogate = 0;
     }
-    if (c->raw.n && c->raw_cp != s->cp) flush_raw(c);
+    if (c->raw.n && (c->raw_cp != s->cp || c->raw_fmt != s->fmt || c->raw_hoff != s->hoff || c->raw_hlen != s->hlen))
+        flush_raw(c);
     c->raw_cp = s->cp;
+    c->raw_fmt = s->fmt;
+    c->raw_hoff = s->hoff;
+    c->raw_hlen = s->hlen;
     ux_buf_putc(&c->raw, (char)b);
 }
 
@@ -168,8 +223,13 @@ static void put_cp(rtf_ctx *c, uint32_t u)
         else ux_utf8_put(&c->cur_name, u);
         return;
     }
+    if (cur(c)->dest == D_FLDINST) {
+        ux_utf8_put(&c->fld, u);
+        return;
+    }
     if (!text_dest(c)) return;
     flush_raw(c);
+    para_note(c, cur(c)->fmt, cur(c)->hoff, cur(c)->hlen);
     if (u >= 0xD800 && u <= 0xDBFF) {
         if (c->high_surrogate) ux_utf8_put(&c->para, 0xFFFD);
         c->high_surrogate = u;
@@ -226,6 +286,18 @@ static void end_style(rtf_ctx *c)
         c->cur_style.name[n] = '\0';
     }
     c->styles[c->n_styles++] = c->cur_style;
+}
+
+static int ci_eq_n(const char *a, const char *b, size_t n)
+{
+    size_t i;
+    for (i = 0; i < n; i++) {
+        char x = a[i], y = b[i];
+        if (x >= 'A' && x <= 'Z') x = (char)(x - 'A' + 'a');
+        if (y >= 'A' && y <= 'Z') y = (char)(y - 'A' + 'a');
+        if (x != y) return 0;
+    }
+    return 1;
 }
 
 static int ci_eq(const char *a, const char *b)
@@ -380,7 +452,7 @@ static void cell_append_para(rtf_ctx *c)
         if (c->cell.n) ux_buf_putc(&c->cell, ' ');
         ux_buf_put(&c->cell, c->para.p, c->para.n);
     }
-    ux_buf_reset(&c->para);
+    para_reset(c);
 }
 
 static void end_cell(rtf_ctx *c)
@@ -436,6 +508,36 @@ static void end_row(rtf_ctx *c)
     c->row_start = c->n_cells;
 }
 
+/* para as formatted runs; 0 when it has no formatting. As in docx, white
+ * space does not change the formatting of a group of runs. */
+static int para_rich(rtf_ctx *c, ux_rich *r)
+{
+    size_t m, pos = 0;
+    unsigned prev = 0;
+    int any = 0;
+    for (m = 0; m < c->n_marks; m++)
+        if (c->marks[m].fmt || c->marks[m].hlen) any = 1;
+    if (!any) return 0;
+    for (m = 0; m <= c->n_marks; m++) {
+        size_t end = m < c->n_marks ? c->marks[m].pos : c->para.n;
+        const struct rtf_mark *pm = m ? &c->marks[m - 1] : NULL;
+        if (end > pos) {
+            unsigned f = pm ? pm->fmt : 0;
+            size_t hl = pm ? pm->hlen : 0, q;
+            int blank = 1;
+            for (q = pos; q < end; q++)
+                if (!ux_is_space((unsigned char)c->para.p[q])) { blank = 0; break; }
+            if (!hl) {
+                if (blank) f = prev;
+                else prev = f;
+            }
+            ux_rich_put(r, c->para.p + pos, end - pos, f, hl ? c->hrefs.p + pm->hoff : NULL, hl);
+        }
+        pos = end;
+    }
+    return 1;
+}
+
 static void emit_para(rtf_ctx *c)
 {
     rtf_pp *p = pp(c);
@@ -443,7 +545,7 @@ static void emit_para(rtf_ctx *c)
     int h, code;
     end_para_text(c);
     if (c->overflow) {
-        ux_buf_reset(&c->para);
+        para_reset(c);
         return;
     }
     if (p->intbl) {
@@ -466,7 +568,14 @@ static void emit_para(rtf_ctx *c)
                 st->name[nl - 1] <= '9')
                 lvl = st->name[nl - 1] - '1';
         }
-        b = add_trimmed(d, UX_LIST_ITEM, lvl < 0 ? 0 : (lvl > 8 ? 8 : lvl), c->para.p ? c->para.p : "", c->para.n);
+        {
+            ux_rich r;
+            ux_rich_init(&r);
+            lvl = lvl < 0 ? 0 : (lvl > 8 ? 8 : lvl);
+            if (para_rich(c, &r)) b = ux_doc_add_rich(d, UX_LIST_ITEM, lvl, &r, UX_RICH_TRIM | UX_RICH_FLAT);
+            else b = add_trimmed(d, UX_LIST_ITEM, lvl, c->para.p ? c->para.p : "", c->para.n);
+            ux_rich_free(&r);
+        }
         if (b) {
             size_t i;
             char *q = (char *)b->text.p;
@@ -479,8 +588,14 @@ static void emit_para(rtf_ctx *c)
             for (i = 0; i < b->text.n; i++)
                 if (q[i] == '\t' || q[i] == '\n') q[i] = ' ';
         }
-    } else if (add_trimmed(d, code ? UX_CODE : UX_PARAGRAPH, 0, c->para.p ? c->para.p : "", c->para.n)) {
-        c->in_list = 0;
+    } else {
+        ux_rich r;
+        ux_block *b;
+        ux_rich_init(&r);
+        if (!code && para_rich(c, &r)) b = ux_doc_add_rich(d, UX_PARAGRAPH, 0, &r, UX_RICH_TRIM);
+        else b = add_trimmed(d, code ? UX_CODE : UX_PARAGRAPH, 0, c->para.p ? c->para.p : "", c->para.n);
+        ux_rich_free(&r);
+        if (b) c->in_list = 0;
     }
     if (c->picture) {
         ux_block *b = ux_doc_new_block(d, UX_PICTURE);
@@ -488,7 +603,7 @@ static void emit_para(rtf_ctx *c)
         c->in_list = 0;
     }
     c->picture = 0;
-    ux_buf_reset(&c->para);
+    para_reset(c);
 }
 
 /* ------------------------------------------------------------ control words */
@@ -501,7 +616,7 @@ typedef struct {
 /* destinations whose text is not document text (with or without \*) */
 static const char *const skip_dests[] = {
     "colortbl", "info", "header", "headerl", "headerr", "headerf", "footer", "footerl", "footerr", "footerf",
-    "footnote", "annotation", "atnid", "atnauthor", "atndate", "atnref", "atrfstart", "atrfend", "fldinst",
+    "footnote", "annotation", "atnid", "atnauthor", "atndate", "atnref", "atrfstart", "atrfend",
     "pntext", "listtext", "nonshppict", "bkmkstart", "bkmkend", "revtbl", "rsidtbl", "generator", "xmlnstbl",
     "themedata", "colorschememapping", "latentstyles", "datastore", "pgdsctbl", "template", "userprops",
     "docvar", "objdata", "objclass", "objname", "shpinst", "comment", "author", "operator", "title",
@@ -548,6 +663,20 @@ static void control(rtf_ctx *c, const char *w, int has_arg, long arg, int star)
     if (!strcmp(w, "pict")) {
         if (d == D_BODY && !s->hidden) c->picture = 1;
         set_dest(c, D_SKIP);
+        return;
+    }
+    if (!strcmp(w, "fldinst")) {
+        if (d == D_SKIP) return;
+        set_dest(c, D_FLDINST);
+        ux_buf_reset(&c->fld);
+        return;
+    }
+    if (!strcmp(w, "field")) { s->fhoff = s->fhlen = 0; return; }
+    if (!strcmp(w, "fldrslt")) { /* the result of a HYPERLINK field is its link text */
+        if (s->fhlen) {
+            s->hoff = s->fhoff;
+            s->hlen = s->fhlen;
+        }
         return;
     }
     if (is_skip_dest(w)) { set_dest(c, D_SKIP); return; }
@@ -641,7 +770,28 @@ static void control(rtf_ctx *c, const char *w, int has_arg, long arg, int star)
 
     /* character properties */
     if (!strcmp(w, "f") && has_arg) { s->font = (int)arg; s->cp = font_cp(c, s->font); return; }
-    if (!strcmp(w, "plain")) { s->font = c->deff; s->cp = font_cp(c, s->font); s->hidden = 0; return; }
+    if (!strcmp(w, "plain")) { s->font = c->deff; s->cp = font_cp(c, s->font); s->hidden = 0; s->fmt = 0; return; }
+    {
+        static const struct { const char *w; unsigned f; } toggles[] = {
+            {"b", UX_F_BOLD}, {"i", UX_F_ITALIC}, {"strike", UX_F_STRIKE}, {"striked", UX_F_STRIKE},
+            {"ul", UX_F_UNDERLINE}, {"uld", UX_F_UNDERLINE}, {"uldash", UX_F_UNDERLINE},
+            {"uldashd", UX_F_UNDERLINE}, {"uldashdd", UX_F_UNDERLINE}, {"uldb", UX_F_UNDERLINE},
+            {"ulhwave", UX_F_UNDERLINE}, {"ulldash", UX_F_UNDERLINE}, {"ulth", UX_F_UNDERLINE},
+            {"ulthd", UX_F_UNDERLINE}, {"ulthdash", UX_F_UNDERLINE}, {"ulthdashd", UX_F_UNDERLINE},
+            {"ulthdashdd", UX_F_UNDERLINE}, {"ulthldash", UX_F_UNDERLINE}, {"ululdbwave", UX_F_UNDERLINE},
+            {"ulw", UX_F_UNDERLINE}, {"ulwave", UX_F_UNDERLINE}, {NULL, 0}};
+        int k;
+        for (k = 0; toggles[k].w; k++)
+            if (!strcmp(w, toggles[k].w)) {
+                if (has_arg && arg == 0) s->fmt &= ~toggles[k].f;
+                else s->fmt |= toggles[k].f;
+                return;
+            }
+        if (!strcmp(w, "ulnone")) { s->fmt &= ~(unsigned)UX_F_UNDERLINE; return; }
+        if (!strcmp(w, "sub")) { s->fmt = (s->fmt & ~(unsigned)UX_F_SUP) | UX_F_SUB; return; }
+        if (!strcmp(w, "super")) { s->fmt = (s->fmt & ~(unsigned)UX_F_SUB) | UX_F_SUP; return; }
+        if (!strcmp(w, "nosupersub")) { s->fmt &= ~(unsigned)(UX_F_SUB | UX_F_SUP); return; }
+    }
     if (!strcmp(w, "v")) { s->hidden = !has_arg || arg != 0; return; }
     if (!strcmp(w, "uc") && has_arg) { s->uc = arg < 0 ? 0 : arg > 16 ? 16 : (int)arg; return; }
     if (!strcmp(w, "u") && has_arg) {
@@ -781,6 +931,53 @@ static void open_group(rtf_ctx *c)
     if (c->st[c->depth].dest == D_BODY) c->st[c->depth].owner = c->depth;
 }
 
+/* HYPERLINK "url" [\\l "anchor"]: the target goes to the field group */
+static void field_target(rtf_ctx *c, rtf_state *field)
+{
+    const char *f = c->fld.p ? c->fld.p : "";
+    size_t n = c->fld.n, i = 0, us = 0, un = 0, as = 0, an = 0;
+    int have_url = 0;
+    while (i < n && (f[i] == ' ' || f[i] == '\t' || f[i] == '\r' || f[i] == '\n')) i++;
+    if (n - i < 9 || !ci_eq_n(f + i, "HYPERLINK", 9)) return;
+    i += 9;
+    while (i < n) {
+        int sw = 0, anchor = 0;
+        size_t a, e;
+        while (i < n && (f[i] == ' ' || f[i] == '\t' || f[i] == '\r' || f[i] == '\n')) i++;
+        if (i >= n) break;
+        if (f[i] == '\\' && i + 1 < n && f[i + 1] != '\\') { /* a switch, perhaps with an argument */
+            sw = 1;
+            anchor = f[i + 1] == 'l';
+            i += 2;
+            if (f[i - 1] != 'l' && f[i - 1] != 'o' && f[i - 1] != 't') continue; /* \m \n \h: no argument */
+            while (i < n && (f[i] == ' ' || f[i] == '\t')) i++;
+        }
+        if (i < n && f[i] == '"') {
+            a = ++i;
+            while (i < n && f[i] != '"') i++;
+            e = i;
+            if (i < n) i++;
+        } else {
+            a = i;
+            while (i < n && f[i] != ' ' && f[i] != '\t' && f[i] != '\r' && f[i] != '\n') i++;
+            e = i;
+        }
+        if (anchor) { as = a; an = e - a; }
+        else if (!sw && !have_url) { us = a; un = e - a; have_url = 1; }
+    }
+    if (!un) return; /* a link inside the document */
+    field->fhoff = c->hrefs.n;
+    for (i = us; i < us + un; i++) { /* "\\" in an instruction is one backslash */
+        if (f[i] == '\\' && i + 1 < us + un && f[i + 1] == '\\') i++;
+        ux_buf_putc(&c->hrefs, f[i]);
+    }
+    if (an) {
+        ux_buf_putc(&c->hrefs, '#');
+        ux_buf_put(&c->hrefs, f + as, an);
+    }
+    field->fhlen = c->hrefs.n - field->fhoff;
+}
+
 static void close_group(rtf_ctx *c)
 {
     int was;
@@ -792,7 +989,10 @@ static void close_group(rtf_ctx *c)
     if (c->depth == 0) return;
     was = cur(c)->dest;
     if (c->cur_style_open && c->depth <= c->style_depth) end_style(c);
-    if (c->raw.n && c->st[c->depth - 1].cp != c->raw_cp) flush_raw(c);
+    if (c->raw.n && (c->st[c->depth - 1].cp != c->raw_cp || c->st[c->depth - 1].fmt != c->raw_fmt ||
+                     c->st[c->depth - 1].hlen != c->raw_hlen))
+        flush_raw(c);
+    if (was == D_FLDINST && c->st[c->depth - 1].dest != D_FLDINST) field_target(c, &c->st[c->depth - 1]);
     c->depth--;
     /* the current font's codepage is known once the font table is read */
     if (was == D_FONTTBL && cur(c)->dest != D_FONTTBL) cur(c)->cp = font_cp(c, cur(c)->font);
@@ -885,6 +1085,8 @@ static int ctx_init(rtf_ctx *c, ux_doc *doc, const char *s, size_t n)
     ux_buf_init(&c->cur_name);
     ux_buf_init(&c->raw);
     ux_buf_init(&c->para);
+    ux_buf_init(&c->hrefs);
+    ux_buf_init(&c->fld);
     ux_buf_init(&c->cell);
     c->fonts = (rtf_font *)malloc(RTF_MAX_FONTS * sizeof *c->fonts);
     c->styles = (rtf_style *)malloc(RTF_MAX_STYLES * sizeof *c->styles);
@@ -907,6 +1109,9 @@ static void ctx_free(rtf_ctx *c)
     ux_buf_free(&c->cur_name);
     ux_buf_free(&c->raw);
     ux_buf_free(&c->para);
+    ux_buf_free(&c->hrefs);
+    ux_buf_free(&c->fld);
+    free(c->marks);
     ux_buf_free(&c->cell);
 }
 

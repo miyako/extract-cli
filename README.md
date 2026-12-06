@@ -26,6 +26,7 @@ docling-compatibility goal from [`docs/specs/claude.md`](docs/specs/claude.md).
 | Input: rtf | done (built-in reader: stylesheet headings, list tables, merged table cells, font codepages, `\u` text) |
 | Input: odf, epub | detected by content, parsing planned |
 | Output: md, json, text, html | done |
+| Inline formatting | done for html, md, docx, rtf (bold, italic, underline, strike, sub/superscript, code, links; HTML images as captioned pictures) |
 | Output: yaml, doctags, chunks | planned (P1/P2) |
 | GGUF tokenizer and chunking | planned (P2) |
 
@@ -95,6 +96,7 @@ JSON report format and the known differences from docling.
 - `test/tools/gen_office.py` — regenerates the Office samples in the
   corpus (needs python-docx, openpyxl, python-pptx); `gen_pdf.py` writes
   the PDF samples by hand (pypdf only for the encrypted one);
+  `gen_formatting.py` writes the docx formatting sample;
   `gen_legacy.py` converts the Office samples to doc/xls/ppt with
   LibreOffice and writes an Excel 95 workbook by hand;
   `gen_mail.py` writes the Outlook and e-mail samples (with

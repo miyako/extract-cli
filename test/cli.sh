@@ -186,7 +186,7 @@ awk 'BEGIN { printf "{\\rtf1 "; for (i = 0; i < 5000; i++) printf "{"; printf "d
 expect_rc 0 "deeply nested rtf" "$EXE" "$T/deep.rtf"
 grep -q '^deep$' "$T/out" && ok || bad "rtf text below the group cap"
 expect_rc 0 "msg with RTF body" "$EXE" "$C/msg_rtf.msg"
-grep -q '^A second paragraph with café and bold text.$' "$T/out" && ok || bad "msg rtf body"
+grep -q '^A second paragraph with café and \*\*bold\*\* text.$' "$T/out" && ok || bad "msg rtf body"
 expect_rc 0 "msg with HTML in RTF" "$EXE" "$C/msg_rtfhtml.msg"
 grep -q '^## Status update$' "$T/out" && ok || bad "msg de-encapsulated html"
 

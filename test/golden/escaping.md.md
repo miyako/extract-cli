@@ -1,6 +1,6 @@
 # Head\_with\_under &amp;
 
-Para a\_b star &amp; &lt; &gt; "q" 'a' \ back #hash 1. notlist
+Para a\_b *star* &amp; &lt; &gt; "q" 'a' \ back #hash 1. notlist
 
 - item\_x &amp; y
 

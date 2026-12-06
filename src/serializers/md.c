@@ -39,9 +39,14 @@ static void put_escaped(const w_ctx *c, const ux_str *s, int single_line)
     size_t i;
     for (i = 0; i < s->n; i++) {
         char ch = s->p[i];
-        if (single_line && (ch == '\n' || ch == '\r' || ch == '\t')) ch = ' ';
-        if (ch == '\n') { /* docling renders line breaks as Markdown hard breaks */
-            ux_buf_puts(o, "  \n");
+        if (single_line && ch == '\n') ch = ' '; /* headings */
+        if (ch == '\n') { /* docling renders line breaks as hard breaks; "\n\n" stays */
+            if (i + 1 < s->n && s->p[i + 1] == '\n') {
+                ux_buf_puts(o, "\n\n");
+                i++;
+            } else {
+                ux_buf_puts(o, "  \n");
+            }
             continue;
         }
         if (c->raw) {
@@ -58,6 +63,159 @@ static void put_escaped(const w_ctx *c, const ux_str *s, int single_line)
         case '>': ux_buf_puts(o, "&gt;"); break;
         default: ux_buf_putc(o, ch);
         }
+    }
+}
+
+/* Python's str.isspace() for one code point */
+static int py_space(uint32_t u)
+{
+    return (u >= 0x09 && u <= 0x0D) || (u >= 0x1C && u <= 0x20) || u == 0x85 || u == 0xA0 || u == 0x1680 ||
+           (u >= 0x2000 && u <= 0x200A) || u == 0x2028 || u == 0x2029 || u == 0x202F || u == 0x205F ||
+           u == 0x3000;
+}
+
+static size_t lead_space(const char *s, size_t n)
+{
+    size_t i = 0;
+    while (i < n) {
+        uint32_t u;
+        size_t l = ux_utf8_next((const uint8_t *)s + i, n - i, &u);
+        if (!l || !py_space(u)) break;
+        i += l;
+    }
+    return i;
+}
+
+static size_t trail_space(const char *s, size_t n)
+{
+    size_t e = n;
+    while (e > 0) {
+        size_t st = e - 1;
+        uint32_t u;
+        while (st > 0 && ((unsigned char)s[st] & 0xC0) == 0x80) st--;
+        if (ux_utf8_next((const uint8_t *)s + st, e - st, &u) != e - st || !py_space(u)) break;
+        e = st;
+    }
+    return n - e;
+}
+
+/* markdown_link_destination: "&" before an entity, controls, white space,
+ * ( ) < > " and \ are escaped */
+static void put_destination(ux_buf *o, const ux_str *h)
+{
+    size_t i;
+    for (i = 0; i < h->n; i++) {
+        unsigned char ch = (unsigned char)h->p[i];
+        if (ch == '&') {
+            size_t k = i + 1;
+            if (k < h->n && h->p[k] == '#') k++;
+            while (k < h->n && (isalnum((unsigned char)h->p[k]) || h->p[k] == '_' || (unsigned char)h->p[k] >= 0x80))
+                k++;
+            if (k < h->n && h->p[k] == ';' && k > i + 1 + (h->p[i + 1] == '#')) {
+                ux_buf_puts(o, "&amp;");
+                continue;
+            }
+            ux_buf_putc(o, '&');
+        } else if (ch <= 0x20 || ch == 0x7F || ch == '(' || ch == ')' || ch == '<' || ch == '>' || ch == '"' ||
+                   ch == '\\') {
+            ux_buf_printf(o, "%%%02X", ch);
+        } else {
+            ux_buf_putc(o, (char)ch);
+        }
+    }
+}
+
+static size_t longest_ticks(const char *s, size_t n)
+{
+    size_t i, run = 0, best = 0;
+    for (i = 0; i < n; i++) {
+        if (s[i] == '`') { if (++run > best) best = run; }
+        else run = 0;
+    }
+    return best;
+}
+
+/* one piece of text as docling's post_process renders it: line breaks,
+ * escaping, then markers and link around it with edge white space hoisted
+ * out. mode: 0 paragraph, 1 single line (list items, headings). */
+static void put_piece(const w_ctx *c, const char *s, size_t n, unsigned fmt, const ux_str *href, int mode)
+{
+    ux_buf t;
+    ux_str piece;
+    size_t lead, trail;
+    int decorate = !c->text_mode && ((fmt & (UX_F_BOLD | UX_F_ITALIC | UX_F_STRIKE)) ||
+                                     (href && href->n && ux_link_safe(href)));
+    ux_buf_init(&t);
+    if (fmt & UX_F_CODE && !c->text_mode) { /* an inline code item: a code span, no escaping */
+        size_t ticks = longest_ticks(s, n) + 1, i;
+        int pad = 0;
+        if (n && (s[0] == '`' || s[n - 1] == '`')) pad = 1;
+        else if (n >= 2 && s[0] == ' ' && s[n - 1] == ' ') {
+            for (i = 0; i < n; i++)
+                if (s[i] != ' ' && s[i] != '\n' && s[i] != '\r') { pad = 1; break; }
+        }
+        ux_buf_repeat(&t, '`', ticks);
+        if (pad) ux_buf_putc(&t, ' ');
+        ux_buf_put(&t, s, n);
+        if (pad) ux_buf_putc(&t, ' ');
+        ux_buf_repeat(&t, '`', ticks);
+    } else {
+        piece.p = s;
+        piece.n = n;
+        if (c->text_mode) {
+            if (mode == 1) put_inline(&t, &piece);
+            else ux_buf_put(&t, s, n);
+        } else {
+            w_ctx tc = *c;
+            tc.out = &t;
+            put_escaped(&tc, &piece, mode == 1);
+        }
+    }
+    if (!decorate) {
+        ux_buf_put(c->out, t.p ? t.p : "", t.n);
+        ux_buf_free(&t);
+        return;
+    }
+    lead = lead_space(t.p ? t.p : "", t.n);
+    if (lead == t.n) { /* white space only: no markers, no empty link */
+        ux_buf_put(c->out, t.p ? t.p : "", t.n);
+        ux_buf_free(&t);
+        return;
+    }
+    trail = trail_space(t.p, t.n);
+    ux_buf_put(c->out, t.p, lead);
+    if (href && href->n && ux_link_safe(href)) ux_buf_putc(c->out, '[');
+    if (fmt & UX_F_STRIKE) ux_buf_puts(c->out, "~~");
+    if (fmt & UX_F_ITALIC) ux_buf_putc(c->out, '*');
+    if (fmt & UX_F_BOLD) ux_buf_puts(c->out, "**");
+    ux_buf_put(c->out, t.p + lead, t.n - lead - trail);
+    if (fmt & UX_F_BOLD) ux_buf_puts(c->out, "**");
+    if (fmt & UX_F_ITALIC) ux_buf_putc(c->out, '*');
+    if (fmt & UX_F_STRIKE) ux_buf_puts(c->out, "~~");
+    if (href && href->n && ux_link_safe(href)) {
+        ux_buf_puts(c->out, "](");
+        put_destination(c->out, href);
+        ux_buf_putc(c->out, ')');
+    }
+    ux_buf_put(c->out, t.p + t.n - trail, trail);
+    ux_buf_free(&t);
+}
+
+/* the text of a heading, list item or paragraph: its runs when it has an
+ * inline group, else the whole text with the item's formatting */
+static void put_item_text(const w_ctx *c, const ux_tree *t, const ux_node *nd, int mode)
+{
+    if (nd->has_content_group || (nd->kind == N_GROUP && nd->inline_group)) {
+        const ux_node *g = nd->kind == N_GROUP ? nd : &t->nodes[nd->children[0]];
+        size_t k;
+        for (k = 0; k < g->n_children; k++) {
+            const ux_node *r = &t->nodes[g->children[k]];
+            ux_str txt = ux_node_text(r), h = ux_node_href(r);
+            put_piece(c, txt.p, txt.n, ux_node_fmt(r), &h, mode);
+        }
+    } else {
+        ux_str h = ux_node_href(nd);
+        put_piece(c, nd->b->text.p, nd->b->text.n, ux_node_fmt(nd), &h, mode);
     }
 }
 
@@ -209,6 +367,11 @@ static void write_node(w_ctx *c, const ux_tree *t, size_t id, int indent, int fi
     const ux_block *b = nd->b;
     size_t i;
 
+    if (nd->kind == N_GROUP && nd->inline_group) { /* a paragraph of runs */
+        sep_block(c);
+        put_item_text(c, t, nd, 0);
+        return;
+    }
     if (nd->kind == N_GROUP) {
         write_group(c, t, id, nd->parent < 0 ? 0 : indent + 1);
         return;
@@ -217,7 +380,11 @@ static void write_node(w_ctx *c, const ux_tree *t, size_t id, int indent, int fi
         write_table_md(c, b); /* docling's text export keeps pipe tables too */
         return;
     }
-    if (nd->kind == N_PICTURE) { /* docling: a placeholder in Markdown, nothing in text */
+    if (nd->kind == N_PICTURE) { /* docling: caption, then a placeholder in Markdown */
+        if (b->text.n) {
+            sep_block(c);
+            put_piece(c, b->text.p, b->text.n, 0, NULL, 0);
+        }
         if (!c->text_mode) {
             sep_block(c);
             ux_buf_puts(c->out, "<!-- image -->");
@@ -232,9 +399,8 @@ static void write_node(w_ctx *c, const ux_tree *t, size_t id, int indent, int fi
         ux_buf_repeat(c->out, ' ', (size_t)indent * 4);
         if (b->ordered) ux_buf_printf(c->out, "%zu. ", nd->ordinal);
         else ux_buf_puts(c->out, "- ");
-        if (c->text_mode) put_inline(c->out, &b->text);
-        else put_escaped(c, &b->text, 1);
-        for (i = 0; i < nd->n_children; i++) write_node(c, t, nd->children[i], indent, 0);
+        put_item_text(c, t, nd, 0); /* line breaks as in paragraphs */
+        for (i = nd->has_content_group ? 1 : 0; i < nd->n_children; i++) write_node(c, t, nd->children[i], indent, 0);
         return;
     case UX_HEADING:
         sep_block(c);
@@ -242,10 +408,10 @@ static void write_node(w_ctx *c, const ux_tree *t, size_t id, int indent, int fi
             ux_buf_repeat(c->out, '#', (size_t)(b->level < 1 ? 1 : b->level > 6 ? 6 : b->level));
             ux_buf_putc(c->out, ' ');
         }
-        if (c->text_mode) put_inline(c->out, &b->text);
-        else put_escaped(c, &b->text, 1);
+        put_item_text(c, t, nd, 1);
         return;
     case UX_CODE:
+        if (c->text_mode && !b->text.n) return; /* docling: an empty code item adds nothing */
         sep_block(c);
         if (!c->text_mode) {
             const char *lang = ux_code_language(b->lang.p, b->lang.n);
@@ -258,8 +424,7 @@ static void write_node(w_ctx *c, const ux_tree *t, size_t id, int indent, int fi
         return;
     default: /* paragraphs and quotes (docling has no quote label) */
         sep_block(c);
-        if (c->text_mode) ux_buf_put(c->out, b->text.p, b->text.n);
-        else put_escaped(c, &b->text, 0);
+        put_item_text(c, t, nd, 0);
         return;
     }
 }

@@ -76,10 +76,10 @@ JSON line:
 | Format | Detection | Notes |
 | --- | --- | --- |
 | txt | fallback for text | one paragraph per blank-line-separated run; line breaks inside are kept |
-| md | `.md`/`.markdown` text | CommonMark blocks (ATX/setext headings, nested lists, block quotes, fenced and indented code) and GFM tables; inline markup is reduced to plain text as docling stores it |
-| html | `<!doctype html`, `<html`, `<head`, `<body` | h1–h6, p, nested ul/ol/li, tables with colspan/rowspan, pre, blockquote; script/style/template skipped; charset from BOM, `<meta>`, `--charset`, then UTF-8/Windows-1252 |
+| md | `.md`/`.markdown` text | CommonMark blocks (ATX/setext headings, nested lists, block quotes, fenced and indented code) and GFM tables; inline markup becomes formatted runs (emphasis, `~~strike~~`, code spans, inline, reference and auto links; images and inline HTML dropped), hard line breaks kept |
+| html | `<!doctype html`, `<html`, `<head`, `<body` | h1–h6, p, nested ul/ol/li, tables with colspan/rowspan, pre, blockquote; b/strong, i/em/var, u/ins, s/del/strike, sub, sup, code/kbd/samp and `a href` as formatting (a heading keeps it only when it covers the whole heading); `img` as a picture captioned by its `figcaption` or alt text (a picture inside a paragraph follows it); script/style/template skipped; charset from BOM, `<meta>`, `--charset`, then UTF-8/Windows-1252 |
 | csv | `.csv`/`.tsv` text | RFC 4180 quoting; delimiter sniffed from `,` `;` tab `|`; first row is the header |
-| docx | ZIP with `word/document.xml` | Title and Heading *n* styles (and `outlineLvl`, `basedOn` chains) become headings; numbering definitions and `List …` styles give bullet/numbered lists with depth; tables with `gridSpan`/`vMerge` (nested tables are flattened into their cell); tabs and line breaks kept; deleted revisions, field codes and `mc:Fallback` skipped |
+| docx | ZIP with `word/document.xml` | Title and Heading *n* styles (and `outlineLvl`, `basedOn` chains) become headings; numbering definitions and `List …` styles give bullet/numbered lists with depth; tables with `gridSpan`/`vMerge` (nested tables are flattened into their cell); run bold (also from the paragraph mark or a bold paragraph style), italic, underline, strike and sub/superscript, and external hyperlinks, on paragraphs and list items; tabs and line breaks kept; deleted revisions, field codes and `mc:Fallback` skipped |
 | xlsx/xlsm | ZIP with `xl/workbook.xml` | one heading per sheet, then one table per connected region of non-empty cells (as docling splits sheets); shared and inline strings, booleans, errors, numbers formatted like Excel's General, dates and times from built-in and custom number formats (1900 and 1904 systems); merged cells repeat their value |
 | pdf | `%PDF-` in the first 1 KiB | the text layer, laid out without models: see below |
 | pptx | ZIP with `ppt/presentation.xml` | slides in presentation order; title placeholders become headings (the first slide's centred title is the document title); body placeholders and bulleted paragraphs become list items with their level; tables with merges |
@@ -89,7 +89,7 @@ JSON line:
 | msg | compound file with `__properties_version1.0` | Outlook message, as docling's email backend writes it: the subject as the title, then `From:`, `To:`, `Cc:` and `Date:` (ISO 8601, UTC) lines, then the body split into paragraphs at blank lines. The sender comes from the transport headers' `From:` when present, else the sender name and SMTP address. Bcc recipients and attachments are not shown. A plain-text body wins over an HTML body, which is converted like an HTML file; Unicode and 8-bit properties (decoded with the message codepage) both work |
 | email | RFC 5322 header block (`.eml`) | the same output as msg: subject title, `From:`/`To:`/`Cc:` (encoded words decoded after the address list is split, groups flattened, comment names used), `Date:` converted to UTC, then the body. Body parts are chosen as mailparser chooses them: attachments (named parts, Content-ID parts that are not text, RTF parts, `attachment` dispositions) are skipped; all plain-text parts are used, `format=flowed` joined; else all HTML parts; else every other text part. Charsets come from the part (ISO-2022-JP, Shift_JIS, GBK, ... included) |
 | mhtml | e-mail headers with a top-level `multipart/related` and no recipients, or `.mht`/`.mhtml` | a saved web page: the HTML root of the `multipart/related` part (its `start` part, or the first; the last HTML alternative), converted as an HTML file. Images and other resources are not used |
-| rtf | `{\rtf` | the Title style is the title; `heading n` styles and outline levels are section headers; `\ls` paragraphs (and the older `\pn` numbering) are list items, bulleted or numbered from the list table; `\trowd`/`\cell`/`\row` tables laid out on their cell edges with merged cells repeated; field results without field codes; pictures as picture items. Text is decoded with each font's charset (`\fcharset`, `\cpg`) or `\ansicpg`, double-byte codepages included, and `\u` escapes with their `\uc` fallbacks skipped. Headers, footers, footnotes, annotations and hidden text are left out |
+| rtf | `{\rtf` | the Title style is the title; `heading n` styles and outline levels are section headers; `\ls` paragraphs (and the older `\pn` numbering) are list items, bulleted or numbered from the list table; `\trowd`/`\cell`/`\row` tables laid out on their cell edges with merged cells repeated; field results without field codes (a `HYPERLINK` field links its result); `\b`, `\i`, `\ul`, `\strike`, `\sub`/`\super` as formatting on paragraphs and list items; pictures as picture items. Text is decoded with each font's charset (`\fcharset`, `\cpg`) or `\ansicpg`, double-byte codepages included, and `\u` escapes with their `\uc` fallbacks skipped. Headers, footers, footnotes, annotations and hidden text are left out |
 
 Text decoding: a BOM always wins; then `--charset`; then BOM-less UTF-16
 by NUL pattern; then UTF-8 if valid, else Windows-1252. Malformed UTF-8 is
@@ -156,16 +156,30 @@ paragraphs), form field values, annotations.
   *k*+1 `#`s, lists indented 4 spaces per level, GitHub tables (header +
   2 minimum width, numeric columns right-aligned, `|` written as
   `&#124;`), `_` escaped as `\_` and `& < >` as entities outside code,
-  line breaks inside a paragraph as hard breaks.
-- **text** — the same without heading markers, code fences or escaping
-  (docling's `export_to_text`).
+  line breaks inside a paragraph or list item as hard breaks. Inline
+  formatting as docling writes it: `**bold**`, `*italic*`, `~~strike~~`,
+  code spans, `[text](url)` for relative links and the http(s), ftp(s),
+  sftp, mailto, tel and file schemes (other links keep their text);
+  white space at the edge of a run goes outside the markers. Underline,
+  subscript and superscript are not marked (docling's default). A
+  picture's caption comes before its `<!-- image -->`.
+- **text** — the same without heading markers, code fences, escaping or
+  formatting (docling's `export_to_text`).
 - **json** — DoclingDocument 1.12.0: `body` tree with `$ref` pointers,
   `groups` for lists (nested lists are children of their parent item),
   `texts`, `tables` with `table_cells` and `grid`, `origin` with mimetype,
-  filename and `binary_hash`.
+  filename and `binary_hash`. Text with one formatting carries
+  `formatting` (and `hyperlink`) itself; mixed text becomes an `inline`
+  group of runs (for a heading or list item, its first child, with the
+  item's own text empty), as docling builds it. Link targets are
+  normalised as pydantic does (lowercase scheme and host, punycode,
+  default port dropped, dot segments resolved, percent-encoding; paths
+  without a scheme cleaned like `PurePosixPath`). Pictures carry their
+  caption as a `caption` child.
 - **html** — standalone semantic HTML5 (`article`, `h1`–`h6`, `p`,
-  `ul`/`ol`, `table` with `thead`, `pre`), everything escaped, inline CSS
-  only.
+  `ul`/`ol`, `table` with `thead`, `pre`, `figure`/`figcaption`;
+  `strong`, `em`, `u`, `del`, `sub`, `sup`, `code` and `a` for runs, links
+  only for the schemes above), everything escaped, inline CSS only.
 
 ## Decisions taken where the specs differ
 
@@ -213,19 +227,27 @@ compatibility and another spec's choice conflicted, docling won:
 - doc, xls and ppt: docling converts them with LibreOffice first. A Word
   `Title` paragraph comes out as a top-level section header (`##`), as in
   docling's results for .doc; every PowerPoint slide title is a `#`
-  heading. Bold and italic inside table cells are not marked.
-- msg: bold and italic in HTML bodies are not marked (docling keeps
-  them as `**` and `*`). A body stored only as compressed RTF is read
-  (HTML encapsulated in RTF as HTML); docling gives no body for it.
+  heading. Bold and italic are not marked in these formats yet.
+- Formatting and links inside table cells are not kept (docling builds
+  rich cells for some formats); xlsx, pptx and PDF text carries no
+  formatting.
+- HTML: runs from different elements stay apart as in docling, but a
+  paragraph without formatting is one text item (docling may split it
+  into an inline group of plain runs), and the text around a picture
+  inside a paragraph is joined with one space (docling leaves two). Content before the first heading stays in the
+  body (docling may move it to the furniture layer).
+- msg: HTML bodies keep their bold, italic and links as Markdown markers
+  in the text, as docling writes them. A body stored only as compressed
+  RTF is read (HTML encapsulated in RTF as HTML); docling gives no body
+  for it.
 - email: calendar parts (meeting invitations, `.ics` attachments) are
   not converted; docling adds them under a `Calendar` heading. Bodies in
   7-bit charsets such as ISO-2022-JP are decoded; docling (through
   mailparser) leaves them as raw escape sequences.
-- mhtml: as for HTML files, links keep only their text and images give
-  no picture item.
+- mhtml: converted as an HTML file; images are pictures without image
+  data.
 - rtf: docling converts RTF with LibreOffice and reads the docx, so the
-  output follows the docx reader. Bold, italic and links are not marked,
-  field results are kept as stored (LibreOffice recomputes page numbers),
+  output follows the docx reader. Field results are kept as stored (LibreOffice recomputes page numbers),
   and a monospaced paragraph without a code style is not taken as code.
 - Checkbox list items and East Asian list numbering are rendered as plain
   list items.
@@ -235,7 +257,9 @@ compatibility and another spec's choice conflicted, docling won:
 ## Limits
 
 Inline Markdown search (link text, code spans) looks at most 4 KiB ahead,
-which keeps inputs full of unmatched `[` or `` ` `` linear. HTML lists
+which keeps inputs full of unmatched `[` or `` ` `` linear; emphasis
+matching stops after about 4 million steps per paragraph and leaves the
+rest as literal text. HTML lists
 nest at most 16 levels deep and Markdown lists 16 (deeper items share the
 deepest level); tables are capped at 512 (HTML), 256 (Markdown) and 4096
 (CSV) columns. Spreadsheets keep at most 4 million cells per sheet; extra

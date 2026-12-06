@@ -2,14 +2,14 @@
 
 ## Background
 
-Plain text with italic, a {brace}, a backslash \ and an em dash—here.
+Plain text with *italic*, a {brace}, a backslash \ and an em dash—here.
 
 Line one  
 line two	tabbed.
 
 Accents: café, €uro, 日 and 😀 done.
 
-A link: example site and a page 3.
+A link: [example site](https://example.com/) and a page 3.
 
 Note here.
 

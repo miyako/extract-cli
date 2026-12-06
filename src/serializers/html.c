@@ -27,10 +27,58 @@ static void esc(ux_buf *o, const char *s, size_t n)
 
 static void write_node(ux_buf *o, const ux_tree *t, size_t id);
 
+static void put_run(ux_buf *o, ux_str txt, unsigned fmt, ux_str href)
+{
+    static const struct { unsigned f; const char *tag; } tags[] = {
+        {UX_F_BOLD, "strong"}, {UX_F_ITALIC, "em"}, {UX_F_UNDERLINE, "u"}, {UX_F_STRIKE, "del"},
+        {UX_F_SUB, "sub"}, {UX_F_SUP, "sup"}, {UX_F_CODE, "code"}};
+    int link = href.n && ux_link_safe(&href), k;
+    size_t lead = 0, trail = 0;
+    if (!fmt && !link) {
+        esc(o, txt.p, txt.n);
+        return;
+    }
+    /* edge white space stays outside the tags */
+    while (lead < txt.n && (txt.p[lead] == ' ' || txt.p[lead] == '\n' || txt.p[lead] == '\t')) lead++;
+    while (trail < txt.n - lead && (txt.p[txt.n - 1 - trail] == ' ' || txt.p[txt.n - 1 - trail] == '\n' ||
+                                    txt.p[txt.n - 1 - trail] == '\t'))
+        trail++;
+    esc(o, txt.p, lead);
+    txt.p += lead;
+    txt.n -= lead + trail;
+    if (link) {
+        ux_buf_puts(o, "<a href=\"");
+        esc(o, href.p, href.n);
+        ux_buf_puts(o, "\">");
+    }
+    for (k = 6; k >= 0; k--)
+        if (fmt & tags[k].f) ux_buf_printf(o, "<%s>", tags[k].tag);
+    esc(o, txt.p, txt.n);
+    for (k = 0; k < 7; k++)
+        if (fmt & tags[k].f) ux_buf_printf(o, "</%s>", tags[k].tag);
+    if (link) ux_buf_puts(o, "</a>");
+    esc(o, txt.p + txt.n, trail);
+}
+
+/* the text of an item: its runs when it has an inline group */
+static void put_text(ux_buf *o, const ux_tree *t, const ux_node *nd)
+{
+    if (nd->has_content_group || (nd->kind == N_GROUP && nd->inline_group)) {
+        const ux_node *g = nd->kind == N_GROUP ? nd : &t->nodes[nd->children[0]];
+        size_t k;
+        for (k = 0; k < g->n_children; k++) {
+            const ux_node *r = &t->nodes[g->children[k]];
+            put_run(o, ux_node_text(r), ux_node_fmt(r), ux_node_href(r));
+        }
+    } else {
+        put_run(o, nd->b->text, ux_node_fmt(nd), ux_node_href(nd));
+    }
+}
+
 static void write_children(ux_buf *o, const ux_tree *t, const ux_node *nd)
 {
     size_t i;
-    for (i = 0; i < nd->n_children; i++) write_node(o, t, nd->children[i]);
+    for (i = nd->has_content_group ? 1 : 0; i < nd->n_children; i++) write_node(o, t, nd->children[i]);
 }
 
 static void write_node(ux_buf *o, const ux_tree *t, size_t id)
@@ -38,6 +86,12 @@ static void write_node(ux_buf *o, const ux_tree *t, size_t id)
     const ux_node *nd = &t->nodes[id];
     const ux_block *b = nd->b;
     size_t r, c;
+    if (nd->kind == N_GROUP && nd->inline_group) {
+        ux_buf_puts(o, "<p>");
+        put_text(o, t, nd);
+        ux_buf_puts(o, "</p>\n");
+        return;
+    }
     if (nd->kind == N_GROUP) {
         ux_buf_puts(o, nd->ordered ? "<ol>\n" : "<ul>\n");
         write_children(o, t, nd);
@@ -65,21 +119,27 @@ static void write_node(ux_buf *o, const ux_tree *t, size_t id)
         return;
     }
     if (nd->kind == N_PICTURE) {
-        ux_buf_puts(o, "<figure></figure>\n");
+        ux_buf_puts(o, "<figure>");
+        if (b->text.n) {
+            ux_buf_puts(o, "<figcaption>");
+            put_run(o, b->text, ux_node_fmt(nd), ux_node_href(nd));
+            ux_buf_puts(o, "</figcaption>");
+        }
+        ux_buf_puts(o, "</figure>\n");
         return;
     }
     switch (b->kind) {
     case UX_HEADING: {
         int lv = b->level < 1 ? 1 : b->level > 6 ? 6 : b->level;
         ux_buf_printf(o, "<h%d>", lv);
-        esc(o, b->text.p, b->text.n);
+        put_text(o, t, nd);
         ux_buf_printf(o, "</h%d>\n", lv);
         return;
     }
     case UX_LIST_ITEM:
         ux_buf_puts(o, "<li>");
-        esc(o, b->text.p, b->text.n);
-        if (nd->n_children) {
+        put_text(o, t, nd);
+        if (nd->n_children > (size_t)nd->has_content_group) {
             ux_buf_putc(o, '\n');
             write_children(o, t, nd);
         }
@@ -92,12 +152,12 @@ static void write_node(ux_buf *o, const ux_tree *t, size_t id)
         return;
     case UX_QUOTE:
         ux_buf_puts(o, "<blockquote>");
-        esc(o, b->text.p, b->text.n);
+        put_text(o, t, nd);
         ux_buf_puts(o, "</blockquote>\n");
         return;
     default:
         ux_buf_puts(o, "<p>");
-        esc(o, b->text.p, b->text.n);
+        put_text(o, t, nd);
         ux_buf_puts(o, "</p>\n");
         return;
     }

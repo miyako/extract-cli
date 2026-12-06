@@ -24,6 +24,9 @@
         "$ref": "#/texts/1"
       },
       {
+        "$ref": "#/pictures/0"
+      },
+      {
         "$ref": "#/groups/0"
       }
     ],
@@ -104,7 +107,23 @@
       "marker": "-"
     }
   ],
-  "pictures": [],
+  "pictures": [
+    {
+      "self_ref": "#/pictures/0",
+      "parent": {
+        "$ref": "#/body"
+      },
+      "children": [],
+      "content_layer": "body",
+      "label": "picture",
+      "prov": [],
+      "captions": [],
+      "references": [],
+      "footnotes": [],
+      "image": null,
+      "annotations": []
+    }
+  ],
   "tables": [],
   "key_value_items": [],
   "form_items": [],

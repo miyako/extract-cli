@@ -55,9 +55,105 @@ typedef struct {
     ux_buf    title;
     int       oom;
     int       max_depth;
+    /* inline formatting of the text in acc */
+    unsigned  fcnt[7];   /* open tags per UX_F_* bit */
+    struct { size_t off, len; } links[H_MAX_LIST];
+    int       n_links;   /* open <a> elements, may exceed H_MAX_LIST */
+    ux_buf    hrefs;
+    struct h_mark { size_t pos; unsigned fmt; size_t hoff, hlen; } *marks;
+    size_t    n_marks, cap_marks;
+    /* figures: the first picture takes the figcaption */
+    int       fig_depth;
+    ux_block *fig_pic;
+    int       fig_captioned;
+    int       in_figcap;
+    ux_rich   fig_cap;   /* a figcaption seen before its picture */
+    ux_block *later[H_MAX_LIST]; /* pictures inside a paragraph: after it */
+    int       n_later;
 } h_state;
 
+static unsigned cur_fmt(const h_state *st)
+{
+    unsigned f = 0, k;
+    for (k = 0; k < 7; k++)
+        if (st->fcnt[k]) f |= 1u << k;
+    return f;
+}
+
+/* note the formatting in force from the current end of acc on */
+static void mark(h_state *st)
+{
+    struct h_mark *m;
+    unsigned f = cur_fmt(st);
+    size_t hoff = 0, hlen = 0;
+    if (st->n_links) {
+        int top = (st->n_links > H_MAX_LIST ? H_MAX_LIST : st->n_links) - 1;
+        hoff = st->links[top].off;
+        hlen = st->links[top].len;
+    }
+    if (st->n_marks) {
+        m = &st->marks[st->n_marks - 1];
+        if (m->fmt == f && m->hlen == hlen && m->hoff == hoff) return;
+        if (m->pos == st->acc.n) {
+            m->fmt = f;
+            m->hoff = hoff;
+            m->hlen = hlen;
+            return;
+        }
+    } else if (!f && !hlen) {
+        return;
+    }
+    if (st->n_marks == st->cap_marks) {
+        size_t nc = st->cap_marks ? st->cap_marks * 2 : 16;
+        struct h_mark *nm = (struct h_mark *)realloc(st->marks, nc * sizeof *nm);
+        if (!nm) { st->oom = 1; return; }
+        st->marks = nm;
+        st->cap_marks = nc;
+    }
+    m = &st->marks[st->n_marks++];
+    m->pos = st->acc.n;
+    m->fmt = f;
+    m->hoff = hoff;
+    m->hlen = hlen;
+}
+
 /* ---------- block emission ---------- */
+
+/* the text of acc as formatted runs */
+static void acc_rich(const h_state *st, ux_rich *r)
+{
+    size_t m, pos = 0;
+    for (m = 0; m <= st->n_marks; m++) {
+        size_t end = m < st->n_marks ? st->marks[m].pos : st->acc.n;
+        const struct h_mark *pm = m ? &st->marks[m - 1] : NULL;
+        if (end > pos)
+            ux_rich_put(r, st->acc.p + pos, end - pos, pm ? pm->fmt : 0,
+                        pm && pm->hlen ? st->hrefs.p + pm->hoff : NULL, pm ? pm->hlen : 0);
+        pos = end;
+    }
+}
+
+static void acc_clear(h_state *st)
+{
+    ux_buf_reset(&st->acc);
+    st->n_marks = 0;
+    mark(st);
+}
+
+static int blank(const char *s, size_t n)
+{
+    size_t i;
+    for (i = 0; i < n; i++)
+        if (!ux_is_space((unsigned char)s[i])) return 0;
+    return 1;
+}
+
+static void push_later(h_state *st)
+{
+    int k;
+    for (k = 0; k < st->n_later; k++) ux_doc_push(st->doc, st->later[k]);
+    st->n_later = 0;
+}
 
 static void emit_acc(h_state *st)
 {
@@ -66,13 +162,31 @@ static void emit_acc(h_state *st)
     int kind = st->acc_kind;
     ux_buf_init(&c);
     ux_collapse_ws(&c, st->acc.p ? st->acc.p : "", st->acc.n);
-    ux_buf_reset(&st->acc);
-    if (c.n == 0 && kind != UX_LIST_ITEM) { ux_buf_free(&c); return; }
-    if (c.n == 0 && kind == UX_LIST_ITEM && !st->in_li) { ux_buf_free(&c); return; }
+    if (c.n == 0 && (kind != UX_LIST_ITEM || !st->in_li)) {
+        ux_buf_free(&c);
+        ux_buf_reset(&st->acc);
+        st->n_marks = 0;
+        mark(st);
+        push_later(st);
+        return;
+    }
     if (st->quote && kind == UX_PARAGRAPH) kind = UX_QUOTE;
-    b = ux_doc_add_text(st->doc, (ux_kind)kind, st->acc_level, c.p ? c.p : "", c.n);
+    if (c.n == 0 || !st->n_marks) {
+        b = ux_doc_add_text(st->doc, (ux_kind)kind, st->acc_level, c.p ? c.p : "", c.n);
+    } else { /* formatted runs */
+        ux_rich r;
+        ux_rich_init(&r);
+        acc_rich(st, &r);
+        b = ux_doc_add_rich(st->doc, (ux_kind)kind, st->acc_level, &r,
+                            UX_RICH_COLLAPSE | (kind == UX_HEADING ? UX_RICH_UNIFORM : 0));
+        ux_rich_free(&r);
+    }
     ux_buf_free(&c);
+    ux_buf_reset(&st->acc);
+    st->n_marks = 0;
+    mark(st); /* formatting still open carries into the next block */
     if (!b) { st->oom = 1; return; }
+    push_later(st);
     if (kind == UX_LIST_ITEM && st->n_lists) {
         /* lists nested deeper than H_MAX_LIST share the deepest slot */
         int top = (st->n_lists > H_MAX_LIST ? H_MAX_LIST : st->n_lists) - 1;
@@ -519,8 +633,139 @@ static void handle_tag(h_state *st, const char *name, size_t nn, const char *att
         }
         if (!strcmp(tag, "caption")) return;
     }
+    {
+        static const struct { const char *tag; int bit; } fmts[] = {
+            {"b", 0}, {"strong", 0}, {"i", 1}, {"em", 1}, {"var", 1}, {"u", 2}, {"ins", 2}, {"s", 3},
+            {"del", 3}, {"strike", 3}, {"sub", 4}, {"sup", 5}, {"code", 6}, {"kbd", 6}, {"samp", 6}, {NULL, 0}};
+        int k;
+        for (k = 0; fmts[k].tag; k++)
+            if (!strcmp(tag, fmts[k].tag)) {
+                if (self_closing) return;
+                if (!closing) st->fcnt[fmts[k].bit]++;
+                else if (st->fcnt[fmts[k].bit]) st->fcnt[fmts[k].bit]--;
+                mark(st);
+                return;
+            }
+    }
+    if (!strcmp(tag, "a")) {
+        if (self_closing) return;
+        if (!closing) {
+            const char *v;
+            size_t vn;
+            if (st->n_links < H_MAX_LIST) {
+                int i2 = st->n_links;
+                if (get_attr(attrs, an, "href", &v, &vn) && vn) {
+                    size_t k = 0;
+                    st->links[i2].off = st->hrefs.n;
+                    while (k < vn) {
+                        if (v[k] == '&') {
+                            size_t e = ux_entity_decode(v + k, vn - k, &st->hrefs);
+                            if (e) { k += e; continue; }
+                        }
+                        ux_buf_putc(&st->hrefs, v[k++]);
+                    }
+                    st->links[i2].len = st->hrefs.n - st->links[i2].off;
+                } else if (i2) { /* no target: the enclosing link goes on */
+                    st->links[i2] = st->links[i2 - 1];
+                } else {
+                    st->links[i2].off = st->links[i2].len = 0;
+                }
+            }
+            st->n_links++;
+        } else if (st->n_links) {
+            st->n_links--;
+        }
+        mark(st);
+        return;
+    }
     if (!strcmp(tag, "img")) {
-        return; /* pictures are not represented yet */
+        const char *v;
+        size_t vn;
+        ux_block *b;
+        /* inside cells, list items and captions the text flow is kept */
+        if (closing || (st->table && st->table->in_cell) || st->in_li || st->in_figcap) return;
+        b = ux_doc_new_block(st->doc, UX_PICTURE);
+        if (!b) { st->oom = 1; return; }
+        /* in the middle of a paragraph the picture follows it, as in docling */
+        if (!blank(st->acc.p ? st->acc.p : "", st->acc.n) && st->n_later < H_MAX_LIST) st->later[st->n_later++] = b;
+        else ux_doc_push(st->doc, b);
+        if (get_attr(attrs, an, "alt", &v, &vn) && !blank(v, vn)) { /* alt text, linked as the image is */
+            ux_rich r;
+            ux_buf alt;
+            size_t k = 0;
+            ux_rich_init(&r);
+            ux_buf_init(&alt);
+            while (k < vn) {
+                if (v[k] == '&') {
+                    size_t e = ux_entity_decode(v + k, vn - k, &alt);
+                    if (e) { k += e; continue; }
+                }
+                ux_buf_putc(&alt, v[k++]);
+            }
+            if (st->n_links) {
+                int top = (st->n_links > H_MAX_LIST ? H_MAX_LIST : st->n_links) - 1;
+                ux_rich_put(&r, alt.p, alt.n, 0, st->hrefs.p + st->links[top].off, st->links[top].len);
+            } else {
+                ux_rich_put(&r, alt.p, alt.n, 0, NULL, 0);
+            }
+            if (ux_block_set_rich(st->doc, b, &r, UX_RICH_COLLAPSE | UX_RICH_UNIFORM)) st->oom = 1;
+            ux_rich_free(&r);
+            ux_buf_free(&alt);
+        }
+        if (st->fig_depth && !st->fig_pic) {
+            st->fig_pic = b;
+            if (st->fig_cap.n) {
+                if (ux_block_set_rich(st->doc, b, &st->fig_cap, UX_RICH_COLLAPSE | UX_RICH_UNIFORM)) st->oom = 1;
+                st->fig_captioned = 1;
+                ux_rich_reset(&st->fig_cap);
+            }
+        }
+        return;
+    }
+    if (!strcmp(tag, "figure") && !(st->table && st->table->in_cell) && !st->in_li) {
+        if (self_closing) return;
+        end_block(st);
+        if (!closing) {
+            if (st->fig_depth++ == 0) {
+                st->fig_pic = NULL;
+                st->fig_captioned = 0;
+                ux_rich_reset(&st->fig_cap);
+            }
+        } else if (st->fig_depth && --st->fig_depth == 0) {
+            if (st->fig_cap.n) { /* a caption without a picture stays a paragraph */
+                if (!ux_doc_add_rich(st->doc, UX_PARAGRAPH, 0, &st->fig_cap, UX_RICH_COLLAPSE)) st->oom = 1;
+                ux_rich_reset(&st->fig_cap);
+            }
+        }
+        return;
+    }
+    if (!strcmp(tag, "figcaption") && st->fig_depth && !(st->table && st->table->in_cell) && !st->in_li) {
+        if (self_closing) return;
+        if (!closing) {
+            begin_block(st, UX_PARAGRAPH, 0);
+            st->in_figcap = 1;
+        } else if (st->in_figcap) {
+            st->in_figcap = 0;
+            if (!blank(st->acc.p ? st->acc.p : "", st->acc.n) && !st->fig_captioned) {
+                ux_rich r;
+                ux_rich_init(&r);
+                acc_rich(st, &r);
+                if (st->fig_pic) {
+                    if (ux_block_set_rich(st->doc, st->fig_pic, &r, UX_RICH_COLLAPSE | UX_RICH_UNIFORM))
+                        st->oom = 1;
+                } else {
+                    ux_rich_reset(&st->fig_cap);
+                    ux_rich_append(&st->fig_cap, &r);
+                    if (st->fig_cap.oom) st->oom = 1;
+                }
+                st->fig_captioned = 1;
+                ux_rich_free(&r);
+                acc_clear(st);
+            } else {
+                end_block(st);
+            }
+        }
+        return;
     }
     if (is_block_tag(tag, nn)) {
         if (st->table && st->table->in_cell) { ux_buf_putc(text_sink(st), ' '); return; }
@@ -557,6 +802,7 @@ int ux_parse_html(const uint8_t *data, size_t len, const ux_parse_opts *o, ux_do
     ux_buf_init(&st.acc);
     ux_buf_init(&st.pre_buf);
     ux_buf_init(&st.title);
+    ux_buf_init(&st.hrefs);
     s = src.p ? src.p : "";
     n = src.n;
 
@@ -646,6 +892,7 @@ int ux_parse_html(const uint8_t *data, size_t len, const ux_parse_opts *o, ux_do
             if (!ux_doc_add_text(doc, UX_CODE, 0, st.pre_buf.p, st.pre_buf.n)) st.oom = 1;
         }
         if (st.acc.n || st.in_li) emit_acc(&st);
+        push_later(&st);
     } else {
         table_free(st.table);
     }
@@ -653,6 +900,9 @@ int ux_parse_html(const uint8_t *data, size_t len, const ux_parse_opts *o, ux_do
     ux_buf_free(&st.acc);
     ux_buf_free(&st.pre_buf);
     ux_buf_free(&st.title);
+    ux_buf_free(&st.hrefs);
+    ux_rich_free(&st.fig_cap);
+    free(st.marks);
     ux_buf_free(&src);
     if (st.oom) return ux_fail(err, UX_E_NOMEM, UX_NOPOS, "html: out of memory");
     return 0;

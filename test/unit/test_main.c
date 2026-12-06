@@ -529,6 +529,65 @@ static void test_mail(void)
     CHECK(strcmp(d, "1969-12-31T19:30:00-04:30") == 0);
 }
 
+#define URL_IS(in, lit) MAIL_IS(ux_url_normalize(&b_, L_(in)), lit)
+
+static void test_rich(void)
+{
+    ux_doc d;
+    ux_rich r;
+    ux_block *b;
+    /* the docling-style (pydantic) normalisation of link targets */
+    URL_IS("HTTP://Example.COM:80/a/./b/../c?x=1 2#f g", "http://example.com/a/c?x=1%202#f%20g");
+    URL_IS("https://example.com", "https://example.com/");
+    URL_IS("https://bücher.de/", "https://xn--bcher-kva.de/");
+    URL_IS("mailto:Me@Example.com", "mailto:Me@Example.com");
+    URL_IS("docs//./page.html", "docs/page.html");
+    URL_IS("#anchor", "#anchor");
+    URL_IS("", ".");
+
+    ux_doc_init(&d, 0);
+    ux_rich_init(&r);
+    ux_rich_put(&r, L_("  plain "), 0, NULL, 0);
+    ux_rich_put(&r, L_("bold"), UX_F_BOLD, NULL, 0);
+    ux_rich_put(&r, L_(" more"), UX_F_BOLD, NULL, 0); /* same formatting: one run */
+    ux_rich_put(&r, L_("   link  "), 0, L_("http://X.org"));
+    CHECK(r.n_runs == 3);
+    b = ux_doc_add_rich(&d, UX_PARAGRAPH, 0, &r, UX_RICH_COLLAPSE);
+    CHECK(b && !strcmp(b->text.p, "plain bold more link") && b->n_spans == 3);
+    /* the space between runs stays with the left one */
+    CHECK(b && b->spans[0].start == 0 && b->spans[0].len == 6 && b->spans[0].fmt == 0);
+    CHECK(b && b->spans[1].len == 10 && b->spans[1].fmt == UX_F_BOLD);
+    CHECK(b && b->spans[2].len == 4 && b->spans[2].href.n == 13 && !memcmp(b->spans[2].href.p, "http://x.org/", 13));
+    ux_rich_reset(&r);
+    ux_rich_put(&r, L_("all"), UX_F_ITALIC, NULL, 0);
+    ux_rich_put(&r, L_(" "), 0, NULL, 0);
+    ux_rich_put(&r, L_("italic"), UX_F_ITALIC, NULL, 0);
+    b = ux_doc_add_rich(&d, UX_HEADING, 2, &r, UX_RICH_COLLAPSE | UX_RICH_UNIFORM);
+    CHECK(b && b->n_spans == 1 && b->spans[0].len == 10 && b->spans[0].fmt == UX_F_ITALIC);
+    ux_rich_reset(&r);
+    ux_rich_put(&r, L_("no"), 0, NULL, 0);
+    ux_rich_put(&r, L_("yes"), UX_F_BOLD, NULL, 0);
+    b = ux_doc_add_rich(&d, UX_HEADING, 2, &r, UX_RICH_UNIFORM);
+    CHECK(b && b->n_spans == 0 && b->spans == NULL);
+    ux_rich_reset(&r);
+    ux_rich_put(&r, L_(" \t "), UX_F_BOLD, NULL, 0);
+    CHECK(ux_doc_add_rich(&d, UX_PARAGRAPH, 0, &r, UX_RICH_TRIM) == NULL); /* nothing left */
+    ux_rich_free(&r);
+    ux_doc_free(&d);
+
+    /* Markdown emphasis, links and line breaks */
+    CHECK(parse("md", "a **b *c* d** [e](/f) `g`  \nh\n", &d) == 0);
+    b = d.head;
+    CHECK(b && !strcmp(b->text.p, "a b c d e g\nh") && b->n_spans == 7);
+    CHECK(b && b->spans[1].fmt == UX_F_BOLD && b->spans[2].fmt == (UX_F_BOLD | UX_F_ITALIC));
+    CHECK(b && b->spans[4].href.n == 2 && b->spans[5].fmt == UX_F_CODE);
+    ux_doc_free(&d);
+    CHECK(parse("html", "<p>x <b>y</b> <b>z</b> <a href='javascript:q'>w</a></p>", &d) == 0);
+    b = d.head;
+    CHECK(b && !strcmp(b->text.p, "x y z w") && b->n_spans == 4); /* two bold texts, as in docling */
+    ux_doc_free(&d);
+}
+
 int main(void)
 {
     test_utf8();
@@ -543,6 +602,7 @@ int main(void)
     test_crypto();
     test_codepage();
     test_mail();
+    test_rich();
     test_pdf();
     test_md();
     test_html();
