@@ -29,4 +29,9 @@ int  ux_emit_regions(ux_doc *d, const ux_str *cells, size_t rows, size_t cols, s
  * (text), the kind of its first plot the classification (cls) and the
  * cached series the chart data (cells). 0 or UX_E_NOMEM. */
 int  ux_chart_read(ux_doc *d, const char *xml, size_t n, ux_block *pic);
+/* the same, the numbers of numeric caches as Python's str(float(v)) when py_num */
+int  ux_chart_read_py(ux_doc *d, const char *xml, size_t n, ux_block *pic, int py_num);
+/* s (n bytes) as docling's _chart_cell_text writes a number: str(int) when it
+ * is integral, else repr(float); 0 when s is NULL or not a number */
+size_t ux_py_number(const char *s, size_t n, char *out, size_t cap);
 #endif

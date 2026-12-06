@@ -34,6 +34,10 @@ int ux_utf8_valid(const uint8_t *s, size_t n);
 
 /* Append code point as UTF-8; invalid code points become U+FFFD. */
 void ux_utf8_put(ux_buf *b, uint32_t cp);
+/* Python's str.isalnum() for one code point */
+int  ux_u_isalnum(uint32_t cp);
+/* Python's re \d (a decimal digit, category Nd) */
+int  ux_u_isdigit(uint32_t cp);
 
 /* Copy, replacing malformed sequences with U+FFFD and dropping NUL. */
 void ux_utf8_sanitize(ux_buf *out, const uint8_t *s, size_t n);

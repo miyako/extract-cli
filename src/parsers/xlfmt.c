@@ -104,6 +104,25 @@ static void py_float(char *out, size_t cap, double v)
     }
 }
 
+size_t ux_py_number(const char *s, size_t n, char *out, size_t cap)
+{
+    char t[64], *end;
+    size_t a = 0, b = n;
+    double v;
+    if (!s || cap < 2) return 0;
+    while (a < b && (s[a] == ' ' || s[a] == '\t' || s[a] == '\n' || s[a] == '\r')) a++;
+    while (b > a && (s[b - 1] == ' ' || s[b - 1] == '\t' || s[b - 1] == '\n' || s[b - 1] == '\r')) b--;
+    if (b == a || b - a >= sizeof t) return 0;
+    memcpy(t, s + a, b - a);
+    t[b - a] = '\0';
+    if (t[0] == '0' && (t[1] == 'x' || t[1] == 'X')) return 0; /* not for float() */
+    v = strtod(t, &end);
+    if (*end) return 0;
+    if (!isnan(v) && !isinf(v) && v == floor(v) && fabs(v) < 1e300) snprintf(out, cap, "%.0f", v == 0 ? 0.0 : v);
+    else py_float(out, cap, v);
+    return strlen(out);
+}
+
 /* openpyxl's _cast_number: int() unless the text has '.', 'E' or 'e'.
  * Fills repr with str(value); returns 1 for an int. */
 static int cast_number(const char *t, size_t n, double v, char *repr, size_t cap)

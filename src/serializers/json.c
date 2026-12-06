@@ -1,5 +1,6 @@
 /* json.c - DoclingDocument JSON (schema 1.12.0 field names) */
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "extract/jsonw.h"
@@ -193,7 +194,7 @@ static void write_cell(ux_jw *w, const ux_tree *t, size_t id, size_t r, size_t c
     c = c0;
     s = &b->cells[r * b->cols + c];
     /* docling-core's grid fills a slot without a cell with an empty one */
-    empty_slot = b->sparse && g < 0 && !s->n;
+    empty_slot = (b->sparse && g < 0 && !s->n) || (b->absent && b->absent[r * b->cols + c]);
     if (empty_slot && !in_grid) return;
     ux_jw_obj(w);
     ux_jw_key(w, "row_span"); ux_jw_uint(w, rs);
@@ -360,7 +361,7 @@ int ux_ser_json(const ux_doc *d, const ux_ser_opts *o, ux_buf *out)
 {
     ux_tree t;
     ux_jw w;
-    size_t i;
+    size_t i, j, *ord[4];
     if (ux_tree_build(d, &t)) { ux_tree_free(&t); return UX_E_NOMEM; }
     ux_jw_init(&w, out, o->json_indent);
 
@@ -385,10 +386,31 @@ int ux_ser_json(const ux_doc *d, const ux_ser_opts *o, ux_buf *out)
     ux_jw_key(&w, "body");
     write_root(&w, "_root_", &t, 1);
 
+    /* each array in the order of its indices (a docx rich cell's group comes after its items) */
+    {
+        size_t k, cnt[4] = {0, 0, 0, 0};
+        for (k = 0; k < 4; k++) ord[k] = NULL;
+        ord[0] = (size_t *)malloc((t.n_groups + 1) * sizeof(size_t));
+        ord[1] = (size_t *)malloc((t.n_texts + 1) * sizeof(size_t));
+        ord[2] = (size_t *)malloc((t.n_pictures + 1) * sizeof(size_t));
+        ord[3] = (size_t *)malloc((t.n_tables + 1) * sizeof(size_t));
+        if (!ord[0] || !ord[1] || !ord[2] || !ord[3]) {
+            for (k = 0; k < 4; k++) free(ord[k]);
+            ux_tree_free(&t);
+            return UX_E_NOMEM;
+        }
+        for (i = 0; i < t.n; i++) {
+            int kk = t.nodes[i].kind == N_GROUP ? 0 : t.nodes[i].kind == N_TEXT ? 1 : t.nodes[i].kind == N_PICTURE ? 2 : 3;
+            size_t lim = kk == 0 ? t.n_groups : kk == 1 ? t.n_texts : kk == 2 ? t.n_pictures : t.n_tables;
+            if (t.nodes[i].idx < lim) ord[kk][t.nodes[i].idx] = i;
+            cnt[kk]++;
+        }
+        (void)cnt;
+    }
     ux_jw_key(&w, "groups");
     ux_jw_arr(&w);
-    for (i = 0; i < t.n; i++) {
-        if (t.nodes[i].kind != N_GROUP) continue;
+    for (j = 0; j < t.n_groups; j++) {
+        i = ord[0][j];
         ux_jw_obj(&w);
         write_common(&w, &t, i);
         ux_jw_key(&w, "name");
@@ -396,7 +418,7 @@ int ux_ser_json(const ux_doc *d, const ux_ser_opts *o, ux_buf *out)
             ux_jw_str(&w, t.nodes[i].section->text.p, t.nodes[i].section->text.n);
         } else if (t.nodes[i].rich_cell) { /* docling: rich_cell_group_<tables so far>_<col>_<row> */
             char name[96];
-            snprintf(name, sizeof name, "rich_cell_group_%zu_%zu_%zu", t.nodes[t.nodes[i].parent].idx + 1,
+            snprintf(name, sizeof name, "rich_cell_group_%zu_%zu_%zu", t.nodes[i].cell_tables,
                      t.nodes[i].cell_c, t.nodes[i].cell_r);
             ux_jw_cstr(&w, name);
         } else {
@@ -410,20 +432,17 @@ int ux_ser_json(const ux_doc *d, const ux_ser_opts *o, ux_buf *out)
 
     ux_jw_key(&w, "texts");
     ux_jw_arr(&w);
-    for (i = 0; i < t.n; i++)
-        if (t.nodes[i].kind == N_TEXT) write_text(&w, &t, i);
+    for (j = 0; j < t.n_texts; j++) write_text(&w, &t, ord[1][j]);
     ux_jw_arr_end(&w);
 
     ux_jw_key(&w, "pictures");
     ux_jw_arr(&w);
-    for (i = 0; i < t.n; i++)
-        if (t.nodes[i].kind == N_PICTURE) write_picture(&w, &t, i);
+    for (j = 0; j < t.n_pictures; j++) write_picture(&w, &t, ord[2][j]);
     ux_jw_arr_end(&w);
 
     ux_jw_key(&w, "tables");
     ux_jw_arr(&w);
-    for (i = 0; i < t.n; i++)
-        if (t.nodes[i].kind == N_TABLE) write_table(&w, &t, i);
+    for (j = 0; j < t.n_tables; j++) write_table(&w, &t, ord[3][j]);
     ux_jw_arr_end(&w);
 
     ux_jw_key(&w, "key_value_items");
@@ -453,6 +472,7 @@ int ux_ser_json(const ux_doc *d, const ux_ser_opts *o, ux_buf *out)
     ux_jw_obj_end(&w);
     ux_jw_obj_end(&w);
     ux_buf_putc(out, '\n');
+    for (j = 0; j < 4; j++) free(ord[j]);
     ux_tree_free(&t);
     if (w.overflow) return UX_E_INTERNAL;
     return out->oom ? UX_E_NOMEM : 0;

@@ -204,6 +204,24 @@ static void put_piece(const w_ctx *c, const char *s, size_t n, unsigned fmt, con
 
 /* the text of a heading, list item or paragraph: its runs when it has an
  * inline group, else the whole text with the item's formatting */
+/* one text: a checkbox gets docling's "- [x] " in front, inside its formatting */
+static void put_text_of(const w_ctx *c, const ux_node *r, ux_str txt, int mode)
+{
+    ux_str h = ux_node_href(r);
+    if (r->kind == N_TEXT && !r->span && r->b->kind == UX_PARAGRAPH && (r->b->level == 2 || r->b->level == 3)) {
+        ux_buf t;
+        int space = txt.n && (txt.p[0] == ' ' || txt.p[0] == '\t' || txt.p[0] == '\n' || txt.p[0] == '\r');
+        ux_buf_init(&t);
+        ux_buf_puts(&t, r->b->level == 3 ? "- [x]" : "- [ ]");
+        if (!space) ux_buf_putc(&t, ' ');
+        ux_buf_put(&t, txt.p, txt.n);
+        put_piece(c, t.p, t.n, ux_node_fmt(r), &h, mode);
+        ux_buf_free(&t);
+        return;
+    }
+    put_piece(c, txt.p, txt.n, ux_node_fmt(r), &h, mode);
+}
+
 static void put_item_text(const w_ctx *c, const ux_tree *t, const ux_node *nd, int mode)
 {
     if (nd->has_content_group || (nd->kind == N_GROUP && nd->inline_group)) {
@@ -211,12 +229,10 @@ static void put_item_text(const w_ctx *c, const ux_tree *t, const ux_node *nd, i
         size_t k;
         for (k = 0; k < g->n_children; k++) {
             const ux_node *r = &t->nodes[g->children[k]];
-            ux_str txt = ux_node_text(r), h = ux_node_href(r);
-            put_piece(c, txt.p, txt.n, ux_node_fmt(r), &h, mode);
+            put_text_of(c, r, ux_node_text(r), mode);
         }
     } else {
-        ux_str h = ux_node_href(nd);
-        put_piece(c, nd->b->text.p, nd->b->text.n, ux_node_fmt(nd), &h, mode);
+        put_text_of(c, nd, nd->b->text, mode);
     }
 }
 
@@ -476,17 +492,20 @@ static void write_node(w_ctx *c, const ux_tree *t, size_t id, int indent, int fi
     if (nd->layer) return; /* docling exports the body layer only */
     if (nd->caption) return;   /* written with its table */
     if (nd->kind == N_GROUP && nd->inline_group) { /* a paragraph of runs */
+        size_t mark = c->out->n, start;
         sep_block(c);
+        start = c->out->n;
         put_item_text(c, t, nd, 0);
+        if (c->out->n == start) c->out->n = mark; /* docling: nothing for empty text */
         return;
     }
-    if (nd->kind == N_GROUP && nd->section) { /* a sheet or slide: its items */
-        for (i = 0; i < nd->n_children; i++) write_node(c, t, nd->children[i], 0, 1);
+    if (nd->kind == N_GROUP && nd->section && !ux_node_is_list(nd)) { /* a sheet, slide or section: its items */
+        for (i = 0; i < nd->n_children; i++) write_node(c, t, nd->children[i], nd->section->kind == UX_GROUP ? indent : 0, 1);
         return;
     }
     if (nd->kind == N_GROUP) {
         /* a list nested in a list item is indented one more level */
-        write_group(c, t, id, nd->parent >= 0 && t->nodes[nd->parent].kind == N_TEXT ? indent + 1 : indent);
+        write_group(c, t, id, nd->parent >= 0 && t->nodes[nd->parent].kind == N_TEXT && t->nodes[nd->parent].b->kind == UX_LIST_ITEM ? indent + 1 : indent);
         return;
     }
     if (nd->kind == N_TABLE) {
@@ -546,12 +565,19 @@ static void write_node(w_ctx *c, const ux_tree *t, size_t id, int indent, int fi
             const char *m = b->marker.p;
             size_t mn = b->marker.n, k = 0;
             int valid = mn == 1 && (m[0] == '-' || m[0] == '*' || m[0] == '+'), alnum = 0;
-            if (!valid && mn >= 2 && m[mn - 1] == '.') {
-                for (k = 0; k + 1 < mn && m[k] >= '0' && m[k] <= '9'; k++) {}
+            if (!valid && mn >= 2 && m[mn - 1] == '.') { /* \d+\. with Unicode digits */
+                uint32_t cp;
+                size_t l = 1;
+                for (k = 0; k + 1 < mn && (l = ux_utf8_next((const uint8_t *)m + k, mn - 1 - k, &cp)) && ux_u_isdigit(cp); k += l) {}
                 valid = k + 1 == mn;
             }
-            for (k = 0; k < mn && !alnum; k++)
-                alnum = isalnum((unsigned char)m[k]) != 0; /* markers here are ASCII */
+            for (k = 0; k < mn && !alnum;) { /* any Unicode letter or digit, as Python's isalnum */
+                uint32_t cp;
+                size_t l = ux_utf8_next((const uint8_t *)m + k, mn - k, &cp);
+                if (!l) break;
+                alnum = ux_u_isalnum(cp);
+                k += l;
+            }
             if (!valid) {
                 if (!mn && nd->parent >= 0 && t->nodes[nd->parent].ordered) ux_buf_printf(c->out, "%zu. ", nd->ordinal);
                 else ux_buf_puts(c->out, "- ");
@@ -572,9 +598,9 @@ static void write_node(w_ctx *c, const ux_tree *t, size_t id, int indent, int fi
             ux_buf_putc(c->out, ' ');
         }
         put_item_text(c, t, nd, 1);
-        return;
+        break;
     case UX_CODE:
-        if (c->text_mode && !b->text.n) return; /* docling: an empty code item adds nothing */
+        if (c->text_mode && !b->text.n) break; /* docling: an empty code item adds nothing */
         sep_block(c);
         if (!c->text_mode) {
             const char *lang = ux_code_language(b->lang.p, b->lang.n);
@@ -584,12 +610,18 @@ static void write_node(w_ctx *c, const ux_tree *t, size_t id, int indent, int fi
         }
         ux_buf_put(c->out, b->text.p, b->text.n);
         if (!c->text_mode) ux_buf_puts(c->out, "\n```");
-        return;
-    default: /* paragraphs and quotes (docling has no quote label) */
+        break;
+    default: { /* paragraphs and quotes (docling has no quote label) */
+        size_t mark = c->out->n, start;
         sep_block(c);
+        start = c->out->n;
         put_item_text(c, t, nd, 0);
-        return;
+        if (c->out->n == start) c->out->n = mark; /* docling: nothing for empty text */
+        break;
     }
+    }
+    /* doc->tree: what is under a heading or text */
+    for (i = nd->has_content_group ? 1 : 0; i < nd->n_children; i++) write_node(c, t, nd->children[i], indent, 1);
 }
 
 static int write_doc(const ux_doc *d, ux_buf *out, int text_mode, int raw)

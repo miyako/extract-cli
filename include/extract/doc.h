@@ -21,7 +21,8 @@ extern "C" {
 
 typedef enum {
     UX_HEADING,   /* level 1..6; level 1 maps to docling "title"       */
-    UX_PARAGRAPH, /* level 1: docling's "paragraph" label (slides), else "text" */
+    UX_PARAGRAPH, /* level 1: docling's "paragraph" label (slides), 2 an unchecked
+                   * and 3 a checked checkbox, 4 a footnote, else "text" */
     UX_LIST_ITEM, /* level = depth (0-based), ordered, list_id groups  */
     UX_TABLE,
     UX_CODE,
@@ -35,6 +36,9 @@ typedef enum {
                    * the next section are in it. ordered: the group lists its
                    * items by their provenance top (stable), as docling sorts
                    * a sheet; the blocks stay in the order they were added */
+    UX_GROUP,     /* with doc->tree: a docling group, level its label
+                   * (UX_GROUP_*), text its name */
+    UX_FORMULA,   /* an equation (LaTeX) */
     UX_KIND_COUNT
 } ux_kind;
 
@@ -46,7 +50,14 @@ typedef enum {
 
 #define UX_SECTION_SHEET 0
 #define UX_SECTION_SLIDE 1
-#define UX_SECTION_COMMENT 2 /* docling's "comment_section": the comments on one cell or of one slide comment */
+#define UX_SECTION_COMMENT 2
+/* UX_GROUP labels */
+#define UX_GROUP_SECTION 0
+#define UX_GROUP_LIST    1
+#define UX_GROUP_INLINE  2
+#define UX_GROUP_COMMENT 3 /* "comment_section" */
+#define UX_GROUP_PICTURE 4 /* "picture_area" */
+#define UX_GROUP_OTHER   5 /* "unspecified" */ /* docling's "comment_section": the comments on one cell or of one slide comment */
 
 typedef struct {
     size_t page;       /* 1-based page/slide/sheet, 0 = unknown */
@@ -76,7 +87,8 @@ enum {
     UX_F_STRIKE    = 8,
     UX_F_SUB       = 16,
     UX_F_SUP       = 32,
-    UX_F_CODE      = 64  /* inline code */
+    UX_F_CODE      = 64, /* inline code */
+    UX_F_FMT       = 128 /* docling stores a formatting, even with nothing set */
 };
 
 /* A run of a block's text with one formatting and link. When a block has
@@ -110,6 +122,8 @@ typedef struct ux_block {
     ux_range *merges;
     size_t   n_merges;
     int      sparse;      /* table: docling lists no empty plain cell in table_cells */
+    unsigned char *absent; /* table: rows*cols or NULL, 1 where no cell covers the
+                            * slot (docling-core fills it with an empty cell) */
     /* picture: docling's meta. desc is its description (alt text), cls its
      * classification (a class_name such as "bar_chart", NULL for none), and
      * cells/rows/cols/header_* the data of a chart (tabular_chart). */
@@ -123,6 +137,12 @@ typedef struct ux_block {
     int      layer;       /* docling's content layer, UX_LAYER_*: only the body is in md/text/html */
     const struct ux_block *target; /* a comment: the item it is about (its first node:
                                     * a chart's caption before the chart) */
+    /* with doc->tree, a comment group: the items it is about (their text nodes) */
+    const struct ux_block **targets;
+    size_t   n_targets;
+    /* with doc->tree: the block whose node this one's goes under (a group,
+     * heading, title, text or list item), NULL for the body or the cell */
+    const struct ux_block *parent;
     struct ux_block *next;
 } ux_block;
 
@@ -137,6 +157,8 @@ typedef struct {
     ux_warning *warnings;
     size_t      n_warnings, cap_warnings;
     unsigned    next_list_id;
+    int         tree;     /* blocks name their parent (docling's hierarchy as is):
+                           * no lists, sections or captions are inferred */
     ux_arena    arena;
 } ux_doc;
 

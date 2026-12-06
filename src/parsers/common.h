@@ -18,7 +18,9 @@ void ux_collapse_ws(ux_buf *out, const char *s, size_t n);
 
 int ux_is_space(int c);
 
-
+/* docling's detect_code_language on the content of a code block: the
+ * CodeLanguageLabel value ("Python"), NULL for unknown */
+const char *ux_detect_code_language(const char *s, size_t n);
 
 /* Decode one character reference starting at s[0]=='&'. On success append
  * the UTF-8 and return bytes consumed; return 0 if not a valid reference. */

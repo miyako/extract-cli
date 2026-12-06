@@ -94,7 +94,7 @@ static void write_node(ux_buf *o, const ux_tree *t, size_t id)
         ux_buf_puts(o, "</p>\n");
         return;
     }
-    if (nd->kind == N_GROUP && (nd->rich_cell || nd->section)) {
+    if (nd->kind == N_GROUP && (nd->rich_cell || (nd->section && !ux_node_is_list(nd)))) {
         write_children(o, t, nd);
         return;
     }
@@ -187,7 +187,7 @@ static void write_node(ux_buf *o, const ux_tree *t, size_t id)
         ux_buf_printf(o, "<h%d>", lv);
         put_text(o, t, nd);
         ux_buf_printf(o, "</h%d>\n", lv);
-        return;
+        break;
     }
     case UX_LIST_ITEM:
         ux_buf_puts(o, "<li>");
@@ -202,18 +202,19 @@ static void write_node(ux_buf *o, const ux_tree *t, size_t id)
         ux_buf_puts(o, "<pre><code>");
         esc(o, b->text.p, b->text.n);
         ux_buf_puts(o, "</code></pre>\n");
-        return;
+        break;
     case UX_QUOTE:
         ux_buf_puts(o, "<blockquote>");
         put_text(o, t, nd);
         ux_buf_puts(o, "</blockquote>\n");
-        return;
+        break;
     default:
         ux_buf_puts(o, "<p>");
         put_text(o, t, nd);
         ux_buf_puts(o, "</p>\n");
-        return;
+        break;
     }
+    write_children(o, t, nd); /* doc->tree: what is under a heading or text */
 }
 
 int ux_ser_html(const ux_doc *d, const ux_ser_opts *o, ux_buf *out)

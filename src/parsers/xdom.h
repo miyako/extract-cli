@@ -42,6 +42,8 @@ int  xd_desc(const xdom *d, int i, const char *local);
 int  xd_walk(const xdom *d, int root, int i);
 int  xd_attr(const xdom *d, int i, const char *local, ux_buf *out);
 int  xd_pattr(const xdom *d, int i, const char *local, ux_buf *out);
+/* an attribute by its qualified name ("xmlns:w") */
+int  xd_qattr(const xdom *d, int i, const char *qname, ux_buf *out);
 /* an integer attribute: 1 and *v when present and a valid integer */
 int  xd_long(const xdom *d, int i, const char *local, ux_buf *tmp, long long *v);
 const char *xd_text(const xdom *d, int i, size_t *n);

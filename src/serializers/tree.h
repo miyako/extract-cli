@@ -24,6 +24,7 @@ typedef struct {
     int             rich_cell;    /* groups: the content of a table cell */
     size_t          cell_r, cell_c; /* rich_cell: the cell's first slot */
     size_t          cell_rs, cell_cs; /* rich_cell: the rows and columns it spans */
+    size_t          cell_tables;  /* rich_cell: tables made so far, its own and those in earlier cells included */
     long           *cell_groups;  /* tables with rich cells: rows*cols group nodes, -1 for plain cells */
     size_t         *comments;     /* the comment texts about this item */
     size_t          n_comments, cap_comments;
@@ -38,7 +39,14 @@ typedef struct {
     size_t  *body;
     size_t   n_body, cap_body;
     size_t   n_texts, n_tables, n_groups, n_pictures;
+    /* doc->tree: the node of each block, a hash by block address */
+    int      explicit_tree;
+    struct ux_tree_slot { const ux_block *b; long node; } *map;
+    size_t   map_n, map_cap;
 } ux_tree;
+
+/* a list group (docling's "list") */
+int ux_node_is_list(const ux_node *nd);
 
 int  ux_tree_build(const ux_doc *d, ux_tree *t); /* 0 ok, -1 OOM */
 void ux_tree_free(ux_tree *t);

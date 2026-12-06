@@ -141,11 +141,12 @@ static int attr_of(const xdom *d, int i, const char *local, ux_buf *out, int pre
     memset(&t, 0, sizeof t);
     t.attrs = d->n[i].attrs;
     t.attrs_len = d->n[i].al;
-    return prefixed ? ux_xml_pattr(&t, local, out) : ux_xml_attr(&t, local, out);
+    return prefixed == 2 ? ux_xml_qattr(&t, local, out) : prefixed ? ux_xml_pattr(&t, local, out) : ux_xml_attr(&t, local, out);
 }
 
 int xd_attr(const xdom *d, int i, const char *local, ux_buf *out) { return attr_of(d, i, local, out, 0); }
 int xd_pattr(const xdom *d, int i, const char *local, ux_buf *out) { return attr_of(d, i, local, out, 1); }
+int xd_qattr(const xdom *d, int i, const char *qname, ux_buf *out) { return attr_of(d, i, qname, out, 2); }
 
 int xd_long(const xdom *d, int i, const char *local, ux_buf *tmp, long long *v)
 {

@@ -131,6 +131,7 @@ static int add_rich_cells(ux_tree *t, const ux_block *b, long id, int nest)
                 g = new_node(t, N_GROUP, NULL, id);
             if (g < -1) return -1;
             t->nodes[g].rich_cell = 1;
+            t->nodes[g].cell_tables = t->n_tables;
             t->nodes[g].cell_r = r;
             t->nodes[g].cell_c = c;
             {
@@ -149,7 +150,12 @@ static int add_rich_cells(ux_tree *t, const ux_block *b, long id, int nest)
                 }
                 continue;
             }
+            if (t->explicit_tree) t->n_groups--; /* docling adds the group after the cell's items */
             if (build_chain(t, ch, g, nest + 1)) return -1;
+            if (t->explicit_tree) { /* named with the tables made in the cell counted */
+                t->nodes[g].idx = t->n_groups++;
+                t->nodes[g].cell_tables = t->n_tables;
+            }
         }
     return 0;
 }
@@ -224,9 +230,13 @@ int ux_tree_build(const ux_doc *d, ux_tree *t)
 {
     size_t i;
     memset(t, 0, sizeof *t);
+    t->explicit_tree = d->tree;
     if (build_chain(t, d->head, -1, 0)) return -1;
     /* comments: listed on the item they are about (its first node) */
-    for (i = 0; i < t->n && !(t->nodes[i].b && t->nodes[i].b->target); i++) {}
+    for (i = 0; i < t->n; i++) {
+        const ux_block *cb = t->nodes[i].b ? t->nodes[i].b : t->nodes[i].section;
+        if (cb && (cb->target || cb->n_targets)) break;
+    }
     if (i < t->n) {
         tree_bref *ix = (tree_bref *)malloc(t->n * sizeof *ix);
         size_t m = 0;
@@ -235,25 +245,37 @@ int ux_tree_build(const ux_doc *d, ux_tree *t)
             if (t->nodes[i].b) { ix[m].b = t->nodes[i].b; ix[m].node = i; m++; }
         qsort(ix, m, sizeof *ix, bref_cmp);
         for (i = 0; i < t->n; i++) {
-            const ux_block *tg = t->nodes[i].b ? t->nodes[i].b->target : NULL;
-            size_t lo = 0, hi = m;
-            ux_node *nd;
-            if (!tg || t->nodes[i].kind != N_TEXT || t->nodes[i].span) continue;
-            while (lo < hi) { /* the first entry for tg */
-                size_t mid = lo + (hi - lo) / 2;
-                if (bref_cmp(&ix[mid], &(tree_bref){tg, 0}) < 0) lo = mid + 1;
-                else hi = mid;
+            const ux_block *cb = t->nodes[i].b, *tg;
+            size_t k, nt;
+            if (t->nodes[i].kind == N_GROUP && t->nodes[i].section && t->nodes[i].section->n_targets) {
+                cb = t->nodes[i].section; /* doc->tree: the group is the comment */
+                nt = cb->n_targets;
+            } else {
+                if (!cb || !cb->target || t->nodes[i].kind != N_TEXT || t->nodes[i].span) continue;
+                nt = 1;
             }
-            if (lo == m || ix[lo].b != tg) continue;
-            nd = &t->nodes[ix[lo].node];
-            if (nd->n_comments == nd->cap_comments) {
-                size_t nc = nd->cap_comments ? nd->cap_comments * 2 : 4;
-                size_t *np = (size_t *)realloc(nd->comments, nc * sizeof *np);
-                if (!np) { free(ix); return -1; }
-                nd->comments = np;
-                nd->cap_comments = nc;
+            for (k = 0; k < nt; k++) {
+                size_t lo = 0, hi = m;
+                tg = cb->n_targets ? cb->targets[k] : cb->target;
+                while (lo < hi) { /* the first entry for tg */
+                    size_t mid = lo + (hi - lo) / 2;
+                    if (bref_cmp(&ix[mid], &(tree_bref){tg, 0}) < 0) lo = mid + 1;
+                    else hi = mid;
+                }
+                for (; lo < m && ix[lo].b == tg; lo++) {
+                    ux_node *nd = &t->nodes[ix[lo].node];
+                    if (cb->n_targets && (nd->kind == N_GROUP || nd->caption)) continue; /* docling: items only */
+                    if (nd->n_comments == nd->cap_comments) {
+                        size_t nc = nd->cap_comments ? nd->cap_comments * 2 : 4;
+                        size_t *np = (size_t *)realloc(nd->comments, nc * sizeof *np);
+                        if (!np) { free(ix); return -1; }
+                        nd->comments = np;
+                        nd->cap_comments = nc;
+                    }
+                    nd->comments[nd->n_comments++] = i;
+                    if (!cb->n_targets) break; /* its first node */
+                }
             }
-            nd->comments[nd->n_comments++] = i;
         }
         free(ix);
     }
@@ -277,6 +299,119 @@ int ux_tree_build(const ux_doc *d, ux_tree *t)
     return 0;
 }
 
+static size_t map_hash(const ux_block *b, size_t cap)
+{
+    uintptr_t v = (uintptr_t)b;
+    v ^= v >> 17;
+    v *= (uintptr_t)0x9E3779B97F4A7C15ULL;
+    return (size_t)(v ^ (v >> 29)) & (cap - 1);
+}
+
+static int map_put(ux_tree *t, const ux_block *b, long node)
+{
+    size_t h;
+    if ((t->map_n + 1) * 2 > t->map_cap) {
+        size_t nc = t->map_cap ? t->map_cap * 2 : 256, i;
+        struct ux_tree_slot *nm = (struct ux_tree_slot *)calloc(nc, sizeof *nm);
+        if (!nm) return -1;
+        for (i = 0; i < t->map_cap; i++)
+            if (t->map[i].b) {
+                for (h = map_hash(t->map[i].b, nc); nm[h].b; h = (h + 1) & (nc - 1)) {}
+                nm[h] = t->map[i];
+            }
+        free(t->map);
+        t->map = nm;
+        t->map_cap = nc;
+    }
+    for (h = map_hash(b, t->map_cap); t->map[h].b && t->map[h].b != b; h = (h + 1) & (t->map_cap - 1)) {}
+    if (!t->map[h].b) t->map_n++;
+    t->map[h].b = b;
+    t->map[h].node = node;
+    return 0;
+}
+
+static long map_get(const ux_tree *t, const ux_block *b)
+{
+    size_t h;
+    if (!b || !t->map_cap) return -2;
+    for (h = map_hash(b, t->map_cap); t->map[h].b; h = (h + 1) & (t->map_cap - 1))
+        if (t->map[h].b == b) return t->map[h].node;
+    return -2;
+}
+
+int ux_node_is_list(const ux_node *nd)
+{
+    if (nd->kind != N_GROUP || nd->inline_group || nd->rich_cell) return 0;
+    return !nd->section || (nd->section->kind == UX_GROUP && nd->section->level == UX_GROUP_LIST);
+}
+
+/* doc->tree: a block under the node of its parent */
+static int build_explicit(ux_tree *t, const ux_block *b, long base, int nest)
+{
+    long parent = base, id;
+    if (b->parent) {
+        long p = map_get(t, b->parent);
+        if (p >= -1) parent = p;
+    }
+    if (b->kind == UX_PAGEBREAK || b->kind == UX_SECTION) return 0;
+    if (b->kind == UX_GROUP) {
+        /* the content of a list item without text of its own */
+        int content = b->level == UX_GROUP_INLINE && parent >= 0 && t->nodes[parent].kind == N_TEXT &&
+                      t->nodes[parent].b->kind == UX_LIST_ITEM && !t->nodes[parent].n_children &&
+                      !t->nodes[parent].b->text.n;
+        id = new_node(t, N_GROUP, NULL, parent);
+        if (id < -1) return -1;
+        if (content) t->nodes[parent].has_content_group = 1;
+        t->nodes[id].section = b;
+        t->nodes[id].inline_group = b->level == UX_GROUP_INLINE;
+        if (b->layer) t->nodes[id].layer = b->layer;
+        return map_put(t, b, id);
+    }
+    if (b->kind == UX_LIST_ITEM) {
+        id = new_node(t, N_TEXT, b, parent);
+        if (id < -1) return -1;
+        if (parent >= 0) {
+            ux_node *g = &t->nodes[parent];
+            t->nodes[id].ordinal = g->n_children;
+            if (g->n_children == 1) g->ordered = b->ordered;
+        }
+    } else if (b->kind == UX_TABLE || b->kind == UX_PICTURE) {
+        long cid = -1;
+        if (b->kind == UX_PICTURE && b->level == 1 && b->text.n) { /* its caption, a text just before it */
+            cid = new_node(t, N_TEXT, b, parent);
+            if (cid < -1) return -1;
+            t->nodes[cid].caption = 1;
+        }
+        id = new_node(t, b->kind == UX_TABLE ? N_TABLE : N_PICTURE, b, parent);
+        if (id < -1) return -1;
+        if (cid >= 0) {
+            t->nodes[id].cap_node = (size_t)cid + 1;
+            return map_put(t, b, id);
+        }
+        if (b->kind == UX_TABLE && (add_merges(t, b, id) || add_rich_cells(t, b, id, nest))) return -1;
+        if (b->kind == UX_PICTURE && b->text.n) { /* its caption, a child text */
+            cid = new_node(t, N_TEXT, b, id);
+            if (cid < -1) return -1;
+            t->nodes[cid].caption = 1;
+        }
+        return map_put(t, b, id);
+    } else {
+        if (ux_block_mixed(b) && b->kind != UX_HEADING && b->kind != UX_LIST_ITEM) {
+            /* a paragraph of runs: the inline group alone */
+            long before = (long)t->n;
+            if (add_runs(t, b, parent)) return -1;
+            return map_put(t, b, before);
+        }
+        id = new_node(t, N_TEXT, b, parent);
+        if (id < -1) return -1;
+    }
+    if (ux_block_mixed(b)) {
+        t->nodes[id].has_content_group = 1;
+        if (add_runs(t, b, id)) return -1;
+    }
+    return map_put(t, b, id);
+}
+
 /* the blocks from first on, under base (-1: the body) */
 static int build_chain(ux_tree *t, const ux_block *first, long base, int nest)
 {
@@ -287,6 +422,10 @@ static int build_chain(ux_tree *t, const ux_block *first, long base, int nest)
 
     for (b = first; b; b = b->next) {
         long id;
+        if (t->explicit_tree) {
+            if (build_explicit(t, b, base, nest)) return -1;
+            continue;
+        }
         if (b->kind == UX_PAGEBREAK) continue;
         if (b->kind == UX_SECTION) { /* a sheet or slide: a group for what follows (top level only) */
             long g;
@@ -374,6 +513,7 @@ void ux_tree_free(ux_tree *t)
         free(t->nodes[i].merge_of);
         free(t->nodes[i].comments);
     }
+    free(t->map);
     free(t->nodes);
     free(t->body);
     memset(t, 0, sizeof *t);
@@ -389,6 +529,15 @@ void ux_tree_ref(const ux_tree *t, size_t node, char *buf, size_t cap)
 const char *ux_tree_label(const ux_node *nd)
 {
     if (nd->kind == N_GROUP) {
+        if (nd->section && nd->section->kind == UX_GROUP)
+            switch (nd->section->level) {
+            case UX_GROUP_LIST: return "list";
+            case UX_GROUP_INLINE: return "inline";
+            case UX_GROUP_COMMENT: return "comment_section";
+            case UX_GROUP_PICTURE: return "picture_area";
+            case UX_GROUP_OTHER: return "unspecified";
+            default: return "section";
+            }
         if (nd->section)
             return nd->section->level == UX_SECTION_SLIDE ? "chapter"
                  : nd->section->level == UX_SECTION_COMMENT ? "comment_section" : "sheet";
@@ -402,7 +551,10 @@ const char *ux_tree_label(const ux_node *nd)
     case UX_HEADING: return nd->b->level <= 1 ? "title" : "section_header";
     case UX_LIST_ITEM: return "list_item";
     case UX_CODE: return "code";
-    case UX_PARAGRAPH: return nd->b->level == 1 ? "paragraph" : "text";
+    case UX_FORMULA: return "formula";
+    case UX_PARAGRAPH:
+        return nd->b->level == 1 ? "paragraph" : nd->b->level == 2 ? "checkbox_unselected"
+             : nd->b->level == 3 ? "checkbox_selected" : nd->b->level == 4 ? "footnote" : "text";
     default: return "text";
     }
 }

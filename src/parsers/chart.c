@@ -59,6 +59,7 @@ typedef struct {
     size_t   n_ax;
     ux_buf   title;
     int      has_title;
+    int      py_num;   /* numCache values as Python's str(float(v)) (docling's Word reader) */
     int      oom;
 } ch_ctx;
 
@@ -242,7 +243,10 @@ static void ch_parse(ch_ctx *c, const char *xml, size_t len)
                     if (s->multi && field == &s->cat) {
                         if (s->n_lvl) data_put(c, &s->lvl[s->n_lvl - 1], pt_idx, text.p, text.n);
                     } else if (depth == field_depth + 4) { /* field / ref / cache / pt / v */
-                        data_put(c, field, pt_idx, text.p, text.n);
+                        char num[48];
+                        size_t nn = ux_py_number(c->py_num && is(TOP(3), "numCache") ? text.p : NULL, text.n, num, sizeof num);
+                        if (nn) data_put(c, field, pt_idx, num, nn);
+                        else data_put(c, field, pt_idx, text.p, text.n);
                     }
                 } else if (s && field == &s->tx && is(name, "v") && depth == field_depth + 1) {
                     s->tx_v = ux_doc_str(c->d, text.p ? text.p : "", text.n);
@@ -314,7 +318,9 @@ static void axis_title(const ch_ctx *c, const ch_plot *p, ux_str *out)
         }
 }
 
-int ux_chart_read(ux_doc *d, const char *xml, size_t n, ux_block *pic)
+int ux_chart_read(ux_doc *d, const char *xml, size_t n, ux_block *pic) { return ux_chart_read_py(d, xml, n, pic, 0); }
+
+int ux_chart_read_py(ux_doc *d, const char *xml, size_t n, ux_block *pic, int py_num)
 {
     ch_ctx c;
     size_t i, k, ns = 0, column_cells, n_cat = 0, n_cols, rows = 0, r;
@@ -326,6 +332,7 @@ int ux_chart_read(ux_doc *d, const char *xml, size_t n, ux_block *pic)
     memset(&c, 0, sizeof c);
     memset(catcol, 0, sizeof catcol);
     c.d = d;
+    c.py_num = py_num;
     ux_buf_init(&c.title);
     ch_parse(&c, xml, n);
     if (c.oom) { rc = UX_E_NOMEM; goto done; }
