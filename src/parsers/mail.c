@@ -477,8 +477,3 @@ int ux_mail_header(const char *h, size_t n, const char *name, ux_buf *out)
     return 0;
 }
 
-size_t ux_mail_rtf_body(ux_doc *d, const char *rtf, size_t n, const ux_parse_opts *o)
-{
-    (void)d; (void)rtf; (void)n; (void)o;
-    return 0;
-}

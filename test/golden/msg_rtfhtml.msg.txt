@@ -1,0 +1,14 @@
+HTML in RTF
+
+From: Alice Example <alice@example.com>
+
+To: Bob Example <bob@example.com>
+
+Date: 2026-05-21T08:00:00+00:00
+
+## Status update
+
+Café is open today.
+
+- One
+- Two

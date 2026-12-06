@@ -6,6 +6,7 @@
   msg_cp932.msg    8-bit properties in codepage 932, transport headers
                    whose From line is an ISO-2022-JP encoded word
   msg_rtf.msg      only a compressed RTF body (LZFu)
+  msg_rtfhtml.msg  an HTML body encapsulated in compressed RTF (\\fromhtml)
   mail_multipart.eml  multipart/mixed: alternative plain (quoted-printable)
                    and HTML parts, an attachment, encoded-word headers,
                    groups and comments in the address lists
@@ -135,8 +136,24 @@ def msg_cp932():
 
 
 RTF_BODY = (rb"{\rtf1\ansi\ansicpg1252\deff0{\fonttbl{\f0\fswiss Arial;}}"
-            rb"{\colortbl;\red0\green0\blue0;}\f0\fs20 Hello from RTF.\par\par"
+            rb"{\colortbl;\red0\green0\blue0;}\f0\fs20 Hello from RTF.\par\par "
             rb"A second paragraph with caf\'e9 and \b bold\b0  text.\par}")
+
+
+RTF_HTML = (rb"{\rtf1\ansi\ansicpg1252\fromhtml1 \deff0{\fonttbl{\f0\fswiss Arial;}}"
+            rb"{\*\htmltag19 <html>}{\*\htmltag34 <head>}{\*\htmltag161 <title>}T{\*\htmltag169 </title>}"
+            rb"{\*\htmltag41 </head>}{\*\htmltag50 <body>}\htmlrtf {\f0\htmlrtf0 "
+            rb"{\*\htmltag64 <h2>}Status update{\*\htmltag72 </h2>}\htmlrtf\par\htmlrtf0 "
+            rb"{\*\htmltag64 <p>}Caf\'e9 is open\htmlrtf\par\htmlrtf0  today.{\*\htmltag72 </p>}"
+            rb"{\*\htmltag64 <ul>}{\*\htmltag64 <li>}One{\*\htmltag72 </li>}"
+            rb"{\*\htmltag64 <li>}Two{\*\htmltag72 </li>}{\*\htmltag72 </ul>}"
+            rb"\htmlrtf }\htmlrtf0 {\*\htmltag58 </body>}{\*\htmltag27 </html>}}")
+
+
+def msg_rtfhtml():
+    p = [(0x0037, PT_UNI, "HTML in RTF"), (0x0C1A, PT_UNI, "Alice Example"), (0x0C1F, PT_UNI, "alice@example.com"),
+         (0x0039, PT_TIME, filetime(2026, 5, 21, 8, 0, 0)), (0x1009, PT_BIN, lzfu(RTF_HTML))]
+    return msg(p, [recip("Bob Example", "bob@example.com", 1)])
 
 
 def msg_rtf():
@@ -220,7 +237,7 @@ def page_mhtml():
 
 def main():
     d = sys.argv[1]
-    for name, data in (("msg_html.msg", msg_html()), ("msg_cp932.msg", msg_cp932()), ("msg_rtf.msg", msg_rtf())):
+    for name, data in (("msg_html.msg", msg_html()), ("msg_cp932.msg", msg_cp932()), ("msg_rtf.msg", msg_rtf()), ("msg_rtfhtml.msg", msg_rtfhtml())):
         open(os.path.join(d, name), "wb").write(data)
     for name, text in (("mail_multipart.eml", mail_multipart()), ("mail_html.eml", mail_html()),
                        ("mail_jis.eml", mail_jis()), ("mail_flowed.eml", mail_flowed()),

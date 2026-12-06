@@ -1,0 +1,11 @@
+RTF only
+
+From: Alice Example <alice@example.com>
+
+To: Bob Example <bob@example.com>
+
+Date: 2026-05-20T10:30:00+00:00
+
+Hello from RTF.
+
+A second paragraph with café and bold text.

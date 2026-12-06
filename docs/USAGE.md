@@ -89,6 +89,7 @@ JSON line:
 | msg | compound file with `__properties_version1.0` | Outlook message, as docling's email backend writes it: the subject as the title, then `From:`, `To:`, `Cc:` and `Date:` (ISO 8601, UTC) lines, then the body split into paragraphs at blank lines. The sender comes from the transport headers' `From:` when present, else the sender name and SMTP address. Bcc recipients and attachments are not shown. A plain-text body wins over an HTML body, which is converted like an HTML file; Unicode and 8-bit properties (decoded with the message codepage) both work |
 | email | RFC 5322 header block (`.eml`) | the same output as msg: subject title, `From:`/`To:`/`Cc:` (encoded words decoded after the address list is split, groups flattened, comment names used), `Date:` converted to UTC, then the body. Body parts are chosen as mailparser chooses them: attachments (named parts, Content-ID parts that are not text, RTF parts, `attachment` dispositions) are skipped; all plain-text parts are used, `format=flowed` joined; else all HTML parts; else every other text part. Charsets come from the part (ISO-2022-JP, Shift_JIS, GBK, ... included) |
 | mhtml | e-mail headers with a top-level `multipart/related` and no recipients, or `.mht`/`.mhtml` | a saved web page: the HTML root of the `multipart/related` part (its `start` part, or the first; the last HTML alternative), converted as an HTML file. Images and other resources are not used |
+| rtf | `{\rtf` | the Title style is the title; `heading n` styles and outline levels are section headers; `\ls` paragraphs (and the older `\pn` numbering) are list items, bulleted or numbered from the list table; `\trowd`/`\cell`/`\row` tables laid out on their cell edges with merged cells repeated; field results without field codes; pictures as picture items. Text is decoded with each font's charset (`\fcharset`, `\cpg`) or `\ansicpg`, double-byte codepages included, and `\u` escapes with their `\uc` fallbacks skipped. Headers, footers, footnotes, annotations and hidden text are left out |
 
 Text decoding: a BOM always wins; then `--charset`; then BOM-less UTF-16
 by NUL pattern; then UTF-8 if valid, else Windows-1252. Malformed UTF-8 is
@@ -108,7 +109,7 @@ codepage tables (Windows 874 and 1250–1258, Shift_JIS, GBK, UHC, Big5,
 EUC, ISO-2022-JP, ISO-8859-x, KOI8, Mac and DOS codepages).
 
 Detected but not yet parsed (exit 1, `E_FMT`): odf, epub, other
-compound files, rtf, other zip.
+compound files, other zip.
 
 ### PDF
 
@@ -214,14 +215,18 @@ compatibility and another spec's choice conflicted, docling won:
   docling's results for .doc; every PowerPoint slide title is a `#`
   heading. Bold and italic inside table cells are not marked.
 - msg: bold and italic in HTML bodies are not marked (docling keeps
-  them as `**` and `*`). A body stored only as compressed RTF gives no
-  text until the RTF reader lands; docling gives none either.
+  them as `**` and `*`). A body stored only as compressed RTF is read
+  (HTML encapsulated in RTF as HTML); docling gives no body for it.
 - email: calendar parts (meeting invitations, `.ics` attachments) are
   not converted; docling adds them under a `Calendar` heading. Bodies in
   7-bit charsets such as ISO-2022-JP are decoded; docling (through
   mailparser) leaves them as raw escape sequences.
 - mhtml: as for HTML files, links keep only their text and images give
   no picture item.
+- rtf: docling converts RTF with LibreOffice and reads the docx, so the
+  output follows the docx reader. Bold, italic and links are not marked,
+  field results are kept as stored (LibreOffice recomputes page numbers),
+  and a monospaced paragraph without a code style is not taken as code.
 - Checkbox list items and East Asian list numbering are rendered as plain
   list items.
 - Code fence info strings map to docling's `CodeLanguageLabel` when they

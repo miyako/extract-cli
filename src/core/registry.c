@@ -40,7 +40,7 @@ static const ux_format formats[] = {
     {"ppt", "application/vnd.ms-powerpoint", ext_ppt, ux_parse_ppt, "PowerPoint 97-2003 (slide titles, text)"},
     {"msg", "application/vnd.ms-outlook", ext_msg, ux_parse_msg, "Outlook message (headers, plain/HTML/RTF body)"},
     {"cfb", "application/x-ole-storage", ext_cfb, NULL, "other compound file (not a document)"},
-    {"rtf", "application/rtf", ext_rtf, NULL, "RTF (planned)"},
+    {"rtf", "application/rtf", ext_rtf, ux_parse_rtf, "RTF (headings, lists, tables; codepages and \\u text)"},
     {"email", "message/rfc822", ext_eml, ux_parse_eml, "e-mail (RFC 5322 / MIME: headers, plain or HTML body)"},
     {"mhtml", "application/x-mimearchive", ext_mhtml, ux_parse_mhtml, "MHTML web archive (its HTML root page)"},
     {"zip", "application/zip", ext_zip, NULL, "ZIP archive (not a document)"},

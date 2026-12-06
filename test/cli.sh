@@ -170,6 +170,26 @@ expect_rc 0 "eml cut after a boundary" "$EXE" "$T/cut.eml"
 printf 'MIME-Version: 1.0\nContent-Type: multipart/related; boundary=x\n\n--x\nContent-Type: image/png\n\nzz\n--x--\n' > "$T/nohtml.mhtml"
 expect_rc 1 "mhtml without html root" "$EXE" "$T/nohtml.mhtml"
 
+# RTF: detection, codepages, tables, damage; RTF bodies of Outlook messages
+cp "$C/rtf_word.rtf" "$T/doc.txt"
+expect_rc 0 "rtf detected by content" "$EXE" "$T/doc.txt"
+grep -q '^# Project “Atlas” overview$' "$T/out" && ok || bad "rtf title style"
+grep -q '^## Background$' "$T/out" && ok || bad "rtf heading style"
+grep -q '^| North    | Wide | Wide    |$' "$T/out" && ok || bad "rtf merged cells"
+grep -q 'must not appear\|hidden text\|secret' "$T/out" && bad "rtf shows skipped text" || ok
+expect_rc 0 "rtf codepage 932" "$EXE" "$C/rtf_cjk.rtf"
+grep -q '日本語の文章です。' "$T/out" && ok || bad "rtf double-byte text"
+grep -q 'Привет' "$T/out" && ok || bad "rtf font charset"
+head -c 900 "$C/rtf_word.rtf" > "$T/cut.rtf"
+expect_rc 0 "truncated rtf" "$EXE" "$T/cut.rtf"
+awk 'BEGIN { printf "{\\rtf1 "; for (i = 0; i < 5000; i++) printf "{"; printf "deep"; for (i = 0; i < 5000; i++) printf "}"; print "}" }' > "$T/deep.rtf"
+expect_rc 0 "deeply nested rtf" "$EXE" "$T/deep.rtf"
+grep -q '^deep$' "$T/out" && ok || bad "rtf text below the group cap"
+expect_rc 0 "msg with RTF body" "$EXE" "$C/msg_rtf.msg"
+grep -q '^A second paragraph with café and bold text.$' "$T/out" && ok || bad "msg rtf body"
+expect_rc 0 "msg with HTML in RTF" "$EXE" "$C/msg_rtfhtml.msg"
+grep -q '^## Status update$' "$T/out" && ok || bad "msg de-encapsulated html"
+
 # empty input is fine
 expect_rc 0 "empty input" "$EXE" "$C/empty.txt"
 
