@@ -36,7 +36,7 @@ static void write_common(ux_jw *w, const ux_tree *t, size_t id)
     ux_jw_key(w, "children");
     write_ref_list(w, t, nd->children, nd->n_children);
     ux_jw_key(w, "content_layer");
-    ux_jw_cstr(w, "body");
+    ux_jw_cstr(w, nd->furniture ? "furniture" : "body");
 }
 
 /* docling's charspan counts characters (code points) */

@@ -37,6 +37,7 @@ static long new_node(ux_tree *t, ux_node_kind kind, const ux_block *b, long pare
     nd->kind = kind;
     nd->b = b;
     nd->parent = parent;
+    nd->furniture = b ? b->furniture : parent >= 0 ? t->nodes[parent].furniture : 0;
     nd->idx = kind == N_TEXT ? t->n_texts++ : kind == N_TABLE ? t->n_tables++ : kind == N_PICTURE ? t->n_pictures++ : t->n_groups++;
     if (parent < 0) {
         if (push_idx(&t->body, &t->n_body, &t->cap_body, id)) return -2;
@@ -90,6 +91,7 @@ static int add_runs(ux_tree *t, const ux_block *b, long parent)
     size_t k;
     if (g < -1) return -1;
     t->nodes[g].inline_group = 1;
+    t->nodes[g].furniture = b->furniture;
     for (k = 0; k < b->n_spans; k++) {
         long r = new_node(t, N_TEXT, b, g);
         if (r < -1) return -1;
@@ -142,6 +144,7 @@ int ux_tree_build(const ux_doc *d, ux_tree *t)
                 long g = new_node(t, N_GROUP, NULL, parent);
                 if (g < -1) return -1;
                 t->nodes[g].ordered = b->ordered;
+                t->nodes[g].furniture = b->furniture;
                 grp[lv] = g;
                 grp_list[lv] = b->list_id;
                 last_item[lv] = -1;

@@ -175,6 +175,7 @@ size_t ux_mail_html_body(ux_doc *d, const char *html, size_t n, const ux_parse_o
     ux_buf_put(&src, "\xEF\xBB\xBF", 3);
     ux_buf_put(&src, html, n);
     po.charset = UX_CS_UNKNOWN;
+    po.html_fragment = 1; /* docling: no title, no furniture in an e-mail body */
     memset(&err, 0, sizeof err);
     if (ux_parse_html((const uint8_t *)src.p, src.n, &po, &sub, &err) == 0) {
         memset(&so, 0, sizeof so);

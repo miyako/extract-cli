@@ -367,6 +367,7 @@ static void write_node(w_ctx *c, const ux_tree *t, size_t id, int indent, int fi
     const ux_block *b = nd->b;
     size_t i;
 
+    if (nd->furniture) return; /* docling exports the body layer only */
     if (nd->kind == N_GROUP && nd->inline_group) { /* a paragraph of runs */
         sep_block(c);
         put_item_text(c, t, nd, 0);

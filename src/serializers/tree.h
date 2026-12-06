@@ -19,6 +19,7 @@ typedef struct {
     int             inline_group; /* groups: an inline group (formatted runs) */
     const ux_span  *span;    /* texts: a run of b's text (inside an inline group) */
     int             caption;      /* texts: the caption of its parent picture */
+    int             furniture;    /* in docling's furniture layer */
     int             has_content_group; /* texts: text is the first child, an inline group */
 } ux_node;
 

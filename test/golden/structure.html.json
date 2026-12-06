@@ -21,10 +21,13 @@
         "$ref": "#/texts/0"
       },
       {
+        "$ref": "#/texts/1"
+      },
+      {
         "$ref": "#/groups/0"
       },
       {
-        "$ref": "#/texts/4"
+        "$ref": "#/texts/5"
       },
       {
         "$ref": "#/groups/1"
@@ -36,10 +39,10 @@
         "$ref": "#/tables/0"
       },
       {
-        "$ref": "#/texts/11"
+        "$ref": "#/texts/12"
       },
       {
-        "$ref": "#/texts/12"
+        "$ref": "#/texts/13"
       }
     ],
     "content_layer": "body",
@@ -54,13 +57,13 @@
       },
       "children": [
         {
-          "$ref": "#/texts/1"
-        },
-        {
           "$ref": "#/texts/2"
         },
         {
           "$ref": "#/texts/3"
+        },
+        {
+          "$ref": "#/texts/4"
         }
       ],
       "content_layer": "body",
@@ -74,13 +77,13 @@
       },
       "children": [
         {
-          "$ref": "#/texts/5"
-        },
-        {
           "$ref": "#/texts/6"
         },
         {
-          "$ref": "#/texts/8"
+          "$ref": "#/texts/7"
+        },
+        {
+          "$ref": "#/texts/9"
         }
       ],
       "content_layer": "body",
@@ -90,11 +93,11 @@
     {
       "self_ref": "#/groups/2",
       "parent": {
-        "$ref": "#/texts/6"
+        "$ref": "#/texts/7"
       },
       "children": [
         {
-          "$ref": "#/texts/7"
+          "$ref": "#/texts/8"
         }
       ],
       "content_layer": "body",
@@ -108,10 +111,10 @@
       },
       "children": [
         {
-          "$ref": "#/texts/9"
+          "$ref": "#/texts/10"
         },
         {
-          "$ref": "#/texts/10"
+          "$ref": "#/texts/11"
         }
       ],
       "content_layer": "body",
@@ -126,6 +129,18 @@
         "$ref": "#/body"
       },
       "children": [],
+      "content_layer": "furniture",
+      "label": "title",
+      "prov": [],
+      "orig": "T",
+      "text": "T"
+    },
+    {
+      "self_ref": "#/texts/1",
+      "parent": {
+        "$ref": "#/body"
+      },
+      "children": [],
       "content_layer": "body",
       "label": "title",
       "prov": [],
@@ -133,7 +148,7 @@
       "text": "Main & title"
     },
     {
-      "self_ref": "#/texts/1",
+      "self_ref": "#/texts/2",
       "parent": {
         "$ref": "#/groups/0"
       },
@@ -145,7 +160,7 @@
       "text": "Hello "
     },
     {
-      "self_ref": "#/texts/2",
+      "self_ref": "#/texts/3",
       "parent": {
         "$ref": "#/groups/0"
       },
@@ -164,7 +179,7 @@
       }
     },
     {
-      "self_ref": "#/texts/3",
+      "self_ref": "#/texts/4",
       "parent": {
         "$ref": "#/groups/0"
       },
@@ -176,7 +191,7 @@
       "text": ", café 😀 — done"
     },
     {
-      "self_ref": "#/texts/4",
+      "self_ref": "#/texts/5",
       "parent": {
         "$ref": "#/body"
       },
@@ -188,7 +203,7 @@
       "text": "loose div text after br"
     },
     {
-      "self_ref": "#/texts/5",
+      "self_ref": "#/texts/6",
       "parent": {
         "$ref": "#/groups/1"
       },
@@ -202,7 +217,7 @@
       "marker": "-"
     },
     {
-      "self_ref": "#/texts/6",
+      "self_ref": "#/texts/7",
       "parent": {
         "$ref": "#/groups/1"
       },
@@ -220,7 +235,7 @@
       "marker": "-"
     },
     {
-      "self_ref": "#/texts/7",
+      "self_ref": "#/texts/8",
       "parent": {
         "$ref": "#/groups/2"
       },
@@ -234,7 +249,7 @@
       "marker": "-"
     },
     {
-      "self_ref": "#/texts/8",
+      "self_ref": "#/texts/9",
       "parent": {
         "$ref": "#/groups/1"
       },
@@ -248,7 +263,7 @@
       "marker": "-"
     },
     {
-      "self_ref": "#/texts/9",
+      "self_ref": "#/texts/10",
       "parent": {
         "$ref": "#/groups/3"
       },
@@ -262,7 +277,7 @@
       "marker": "1."
     },
     {
-      "self_ref": "#/texts/10",
+      "self_ref": "#/texts/11",
       "parent": {
         "$ref": "#/groups/3"
       },
@@ -276,7 +291,7 @@
       "marker": "2."
     },
     {
-      "self_ref": "#/texts/11",
+      "self_ref": "#/texts/12",
       "parent": {
         "$ref": "#/body"
       },
@@ -292,7 +307,7 @@
       "code_language": "unknown"
     },
     {
-      "self_ref": "#/texts/12",
+      "self_ref": "#/texts/13",
       "parent": {
         "$ref": "#/body"
       },

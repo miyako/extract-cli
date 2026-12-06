@@ -76,6 +76,7 @@ typedef struct ux_block {
     size_t   rows, cols;
     size_t   header_rows; /* table: leading rows that are column headers */
     ux_prov  prov;
+    int      furniture;   /* docling's furniture layer: not in md/text/html */
     struct ux_block *next;
 } ux_block;
 

@@ -52,6 +52,8 @@ typedef struct {
     int       skip;      /* inside script/style/... */
     char      skip_tag[16];
     int       in_title;
+    int       saw_title; /* <title> elements opened */
+    size_t    title_end; /* where the first one ends in title */
     ux_buf    title;
     int       oom;
     int       max_depth;
@@ -70,7 +72,24 @@ typedef struct {
     ux_rich   fig_cap;   /* a figcaption seen before its picture */
     ux_block *later[H_MAX_LIST]; /* pictures inside a paragraph: after it */
     int       n_later;
+    /* docling's furniture layer: what precedes the first heading, footers */
+    int       furn;      /* infer it (a whole page, not an e-mail body) */
+    int       footer;    /* open <footer> elements */
+    ux_block *footer_from;  /* the last block before the outermost footer */
+    int       body_seen; /* a heading outside lists and cells was opened */
+    ux_block *body_from; /* the last block before it */
+    ux_block *start;     /* the last block before this document */
 } h_state;
+
+/* blocks after `from` (NULL: the doc's first) up to and including `to` */
+static void set_furniture(ux_doc *d, ux_block *from, const ux_block *to)
+{
+    ux_block *b = from ? from->next : d->head;
+    for (; b; b = b->next) {
+        b->furniture = 1;
+        if (b == to) break;
+    }
+}
 
 static unsigned cur_fmt(const h_state *st)
 {
@@ -499,13 +518,21 @@ static void handle_tag(h_state *st, const char *name, size_t nn, const char *att
     }
     if (!strcmp(tag, "title")) {
         st->in_title = !closing && !self_closing;
+        if (st->saw_title && st->title_end == (size_t)-1) st->title_end = st->title.n; /* soup.title: the first */
+        if (st->in_title) st->saw_title++;
         return;
     }
     if (!strcmp(tag, "head")) return;
 
     if (tag[0] == 'h' && tag[1] >= '1' && tag[1] <= '6' && tag[2] == '\0') {
         if (st->table && st->table->in_cell) return;
-        if (!closing) begin_block(st, UX_HEADING, tag[1] - '0');
+        if (!closing) {
+            begin_block(st, UX_HEADING, tag[1] - '0');
+            if (!st->body_seen && !st->n_lists && !st->table) {
+                st->body_seen = 1; /* from here on the body layer */
+                st->body_from = st->doc->tail;
+            }
+        }
         else end_block(st);
         return;
     }
@@ -767,6 +794,15 @@ static void handle_tag(h_state *st, const char *name, size_t nn, const char *att
         }
         return;
     }
+    if (!strcmp(tag, "footer") && st->furn && !(st->table && st->table->in_cell) && !st->in_li) {
+        end_block(st);
+        if (!closing) {
+            if (st->footer++ == 0) st->footer_from = st->doc->tail;
+        } else if (st->footer && --st->footer == 0 && st->doc->tail != st->footer_from) {
+            set_furniture(st->doc, st->footer_from, st->doc->tail);
+        }
+        return;
+    }
     if (is_block_tag(tag, nn)) {
         if (st->table && st->table->in_cell) { ux_buf_putc(text_sink(st), ' '); return; }
         if (st->in_li) { /* block wrapper inside li: keep li text */
@@ -799,6 +835,9 @@ int ux_parse_html(const uint8_t *data, size_t len, const ux_parse_opts *o, ux_do
     st.doc = doc;
     st.acc_kind = UX_PARAGRAPH;
     st.max_depth = o->max_depth;
+    st.furn = !o->html_fragment;
+    st.start = doc->tail;
+    st.title_end = (size_t)-1;
     ux_buf_init(&st.acc);
     ux_buf_init(&st.pre_buf);
     ux_buf_init(&st.title);
@@ -893,6 +932,31 @@ int ux_parse_html(const uint8_t *data, size_t len, const ux_parse_opts *o, ux_do
         }
         if (st.acc.n || st.in_li) emit_acc(&st);
         push_later(&st);
+        if (st.footer && doc->tail != st.footer_from) set_furniture(doc, st.footer_from, doc->tail);
+        if (st.furn && st.body_seen && st.body_from != st.start)
+            set_furniture(doc, st.start, st.body_from);
+        if (st.furn) { /* docling: the <title>, first, in the furniture layer */
+            const char *t = st.title.p ? st.title.p : "";
+            size_t tn = st.title.n < st.title_end ? st.title.n : st.title_end;
+            while (tn && isspace((unsigned char)*t)) { t++; tn--; }
+            while (tn && isspace((unsigned char)t[tn - 1])) tn--;
+            if (st.saw_title) {
+                ux_block *b = ux_doc_add_text(doc, UX_HEADING, 1, t, tn);
+                if (!b) st.oom = 1;
+                else { /* move it to the front of this document */
+                    ux_block *prev = st.start, *p;
+                    b->furniture = 1;
+                    if (prev ? prev->next != b : doc->head != b) {
+                        for (p = prev ? prev : doc->head; p->next != b; p = p->next)
+                            ;
+                        p->next = NULL;
+                        doc->tail = p;
+                        if (prev) { b->next = prev->next; prev->next = b; }
+                        else { b->next = doc->head; doc->head = b; }
+                    }
+                }
+            }
+        }
     } else {
         table_free(st.table);
     }

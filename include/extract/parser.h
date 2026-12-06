@@ -16,6 +16,8 @@ typedef struct {
     ux_charset  charset;   /* override for text formats; UNKNOWN = auto */
     size_t      max_bytes; /* reject larger input; 0 = unlimited */
     int         max_depth; /* nesting cap for containers/markup */
+    int         html_fragment; /* HTML inside another document (an e-mail
+                                  body): no <title>, no furniture layer */
 } ux_parse_opts;
 
 void ux_parse_opts_default(ux_parse_opts *o);

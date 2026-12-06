@@ -86,6 +86,7 @@ static void write_node(ux_buf *o, const ux_tree *t, size_t id)
     const ux_node *nd = &t->nodes[id];
     const ux_block *b = nd->b;
     size_t r, c;
+    if (nd->furniture) return; /* the body layer only, as in Markdown */
     if (nd->kind == N_GROUP && nd->inline_group) {
         ux_buf_puts(o, "<p>");
         put_text(o, t, nd);
