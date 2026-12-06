@@ -7,13 +7,12 @@
 
 ### Definitions
 
-Term
-
-Meaning of the term
+- **Term**
+    - Meaning of the term
 
 Unclosed paragraph
 
-Second *one* &lt;not a tag&gt; © &amp;unknown; ©
+Second *one* &lt;not a tag&gt; © &amp;unknown ©
 
 1. first
 2. second

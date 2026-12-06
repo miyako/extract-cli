@@ -117,7 +117,7 @@ static void write_node(ux_buf *o, const ux_tree *t, size_t id)
         if (nd->cap_node) {
             const ux_node *cn = &t->nodes[nd->cap_node - 1];
             ux_buf_puts(o, "<caption>");
-            put_run(o, b->text, ux_node_fmt(cn), ux_node_href(cn));
+            put_run(o, ux_node_text(cn), ux_node_fmt(cn), ux_node_href(cn));
             ux_buf_puts(o, "</caption>\n");
         }
         for (r = 0; r < b->rows; r++) {
@@ -146,10 +146,11 @@ static void write_node(ux_buf *o, const ux_tree *t, size_t id)
         return;
     }
     if (nd->kind == N_PICTURE) {
+        const ux_node *cn = ux_node_caption(t, nd);
         ux_buf_puts(o, "<figure>");
-        if (b->text.n) {
+        if (cn && ux_node_text(cn).n) {
             ux_buf_puts(o, "<figcaption>");
-            put_run(o, b->text, ux_node_fmt(nd), ux_node_href(nd));
+            put_run(o, ux_node_text(cn), cn->b == b ? ux_node_fmt(nd) : ux_node_fmt(cn), cn->b == b ? ux_node_href(nd) : ux_node_href(cn));
             ux_buf_puts(o, "</figcaption>");
         }
         if (b->desc.n || b->cls || (b->rows && b->cols && b->cells)) { /* docling's meta */

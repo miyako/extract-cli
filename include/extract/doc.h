@@ -22,7 +22,9 @@ extern "C" {
 typedef enum {
     UX_HEADING,   /* level 1..6; level 1 maps to docling "title"       */
     UX_PARAGRAPH, /* level 1: docling's "paragraph" label (slides), 2 an unchecked
-                   * and 3 a checked checkbox, 4 a footnote, else "text" */
+                   * and 3 a checked checkbox, 4 a footnote, 5 a caption (with
+                   * doc->tree: of the picture it is under, or of the table
+                   * naming it), else "text" */
     UX_LIST_ITEM, /* level = depth (0-based), ordered, list_id groups  */
     UX_TABLE,
     UX_CODE,
@@ -41,6 +43,11 @@ typedef enum {
     UX_FORMULA,   /* an equation (LaTeX) */
     UX_KIND_COUNT
 } ux_kind;
+
+/* table cell flags (ux_block.cell_flags) */
+#define UX_CELL_COL_HEADER  1
+#define UX_CELL_ROW_HEADER  2
+#define UX_CELL_ROW_SECTION 4
 
 /* docling's content layers */
 #define UX_LAYER_BODY      0
@@ -133,6 +140,16 @@ typedef struct ux_block {
      * (docling's rich cell), NULL for a plain cell; NULL when there are none.
      * A merged cell repeats the same chain in every slot it covers. */
     struct ux_block **rich;
+    /* table: rows*cols or NULL, the UX_CELL_* flags of the cell at each slot
+     * (NULL: header_rows and header_cols say) */
+    unsigned char *cell_flags;
+    /* table: rows*cols or NULL, the name of a rich cell's group at its slots
+     * (p NULL: docling's default from where the cell is) */
+    ux_str  *rich_names;
+    /* with doc->tree: a table's caption, a caption block (UX_PARAGRAPH level 5) */
+    const struct ux_block *caption;
+    /* docling's orig when it differs from the text (p NULL: the text) */
+    ux_str   orig;
     ux_prov  prov;
     int      layer;       /* docling's content layer, UX_LAYER_*: only the body is in md/text/html */
     const struct ux_block *target; /* a comment: the item it is about (its first node:

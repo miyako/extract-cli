@@ -76,7 +76,7 @@ ux_str ux_node_text(const ux_node *nd)
 unsigned ux_node_fmt(const ux_node *nd)
 {
     if (nd->span) return nd->span->fmt;
-    if (nd->b && nd->b->n_spans == 1 && nd->b->kind != UX_CODE) return nd->b->spans[0].fmt & ~(unsigned)UX_F_CODE;
+    if (nd->b && nd->b->n_spans == 1) return nd->b->spans[0].fmt & ~(unsigned)UX_F_CODE;
     return 0;
 }
 
@@ -84,8 +84,15 @@ ux_str ux_node_href(const ux_node *nd)
 {
     ux_str r = {"", 0};
     if (nd->span) return nd->span->href;
-    if (nd->b && nd->b->n_spans == 1 && nd->b->kind != UX_CODE) return nd->b->spans[0].href;
+    if (nd->b && nd->b->n_spans == 1) return nd->b->spans[0].href;
     return r;
+}
+
+const ux_node *ux_node_caption(const ux_tree *t, const ux_node *nd)
+{
+    if (nd->cap_node) return &t->nodes[nd->cap_node - 1];
+    if (nd->kind == N_PICTURE && nd->n_children && t->nodes[nd->children[0]].caption) return &t->nodes[nd->children[0]];
+    return NULL;
 }
 
 /* the inline group of a mixed block under parent, with one text per run */
@@ -107,6 +114,7 @@ static int add_runs(ux_tree *t, const ux_block *b, long parent)
 #define MAX_NEST 16 /* rich cells inside rich cells: deeper ones stay plain */
 
 static int build_chain(ux_tree *t, const ux_block *first, long base, int nest);
+static long map_get(const ux_tree *t, const ux_block *b);
 
 /* a group per rich cell, under the table, with the cell's blocks */
 static int add_rich_cells(ux_tree *t, const ux_block *b, long id, int nest)
@@ -232,6 +240,16 @@ int ux_tree_build(const ux_doc *d, ux_tree *t)
     memset(t, 0, sizeof *t);
     t->explicit_tree = d->tree;
     if (build_chain(t, d->head, -1, 0)) return -1;
+    if (t->explicit_tree) /* a table's caption, wherever it was made */
+        for (i = 0; i < t->n; i++)
+            if (t->nodes[i].kind == N_TABLE && t->nodes[i].b->caption && !t->nodes[i].cap_node) {
+                long c = map_get(t, t->nodes[i].b->caption);
+                if (c >= 0) t->nodes[i].cap_node = (size_t)c + 1;
+            }
+    for (i = 0; i < t->n; i++) { /* captions that some table or picture names */
+        const ux_node *cn = ux_node_caption(t, &t->nodes[i]);
+        if (cn) t->nodes[cn - t->nodes].cap_used = 1;
+    }
     /* comments: listed on the item they are about (its first node) */
     for (i = 0; i < t->n; i++) {
         const ux_block *cb = t->nodes[i].b ? t->nodes[i].b : t->nodes[i].section;
@@ -404,6 +422,7 @@ static int build_explicit(ux_tree *t, const ux_block *b, long base, int nest)
         }
         id = new_node(t, N_TEXT, b, parent);
         if (id < -1) return -1;
+        if (b->kind == UX_PARAGRAPH && b->level == 5) t->nodes[id].caption = 1;
     }
     if (ux_block_mixed(b)) {
         t->nodes[id].has_content_group = 1;

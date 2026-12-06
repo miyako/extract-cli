@@ -13,7 +13,7 @@ Links: [absolute](https://example.com/b?q=1%202#f), [relative](docs/page.html), 
 
 ## [Linked heading](/home)
 
-Text before text after.
+Text before  text after.
 
 An image
 

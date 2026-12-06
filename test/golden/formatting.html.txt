@@ -13,7 +13,7 @@ Whole paragraph bold
 
 Linked heading
 
-Text before text after.
+Text before  text after.
 
 An image
 

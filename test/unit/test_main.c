@@ -420,13 +420,15 @@ static void test_html(void)
     ux_block *b;
     CHECK(parse("html", "<h2>T&amp;C</h2><script>x<y</script><p>a<br>b</p>"
                         "<table><tr><th>h</th></tr><tr><td colspan=2>w</td></tr></table>", &d) == 0);
-    b = nth(&d, 0);
-    CHECK(b && b->kind == UX_HEADING && b->level == 2 && !strcmp(b->text.p, "T&C"));
+    b = nth(&d, 0); /* docling's tree: a header-1 group holds the heading, which holds the rest */
+    CHECK(b && b->kind == UX_GROUP && !strcmp(b->text.p, "header-1"));
     b = nth(&d, 1);
-    CHECK(b && b->kind == UX_PARAGRAPH && !strcmp(b->text.p, "a\nb")); /* <br> breaks the line, as in docling */
+    CHECK(b && b->kind == UX_HEADING && b->level == 2 && !strcmp(b->text.p, "T&C") && b->parent == nth(&d, 0));
     b = nth(&d, 2);
-    CHECK(b && b->kind == UX_TABLE && b->rows == 2 && b->cols == 2 && b->header_rows == 1);
-    CHECK(b && !strcmp(b->cells[2].p, "w") && !strcmp(b->cells[3].p, "w"));
+    CHECK(b && b->kind == UX_PARAGRAPH && !strcmp(b->text.p, "a\nb") && b->parent == nth(&d, 1)); /* <br> breaks the line, as in docling */
+    b = nth(&d, 3);
+    CHECK(b && b->kind == UX_TABLE && b->rows == 2 && b->cols == 1); /* docling: the width of the first row */
+    CHECK(b && !strcmp(b->cells[0].p, "h") && !strcmp(b->cells[1].p, "w"));
     CHECK(b && !b->rich);
     ux_doc_free(&d);
 
@@ -435,25 +437,27 @@ static void test_html(void)
                         "<tr><td><ul><li>i1</li><li>i2</li></ul></td>"
                         "<td>t<table><tr><td>n1</td><td><i>n2</i></td></tr></table></td></tr></table><p>after</p>",
                 &d) == 0);
-    b = nth(&d, 0);
-    CHECK(b && b->kind == UX_TABLE && b->rows == 2 && b->cols == 2 && b->rich);
-    CHECK(b && !strcmp(b->text.p, "Cap x") && b->n_spans == 0);
+    b = nth(&d, 0); /* the caption, a text of its own as in docling */
+    CHECK(b && b->kind == UX_PARAGRAPH && b->level == 5 && !strcmp(b->text.p, "Cap x"));
+    b = nth(&d, 1);
+    CHECK(b && b->kind == UX_TABLE && b->rows == 2 && b->cols == 2 && b->rich && b->caption == nth(&d, 0));
     if (b && b->rich) {
         const ux_block *c;
         CHECK(!b->rich[0]);
         c = b->rich[1];
         CHECK(c && c->kind == UX_PARAGRAPH && !strcmp(c->text.p, "bold") && c->n_spans == 1 && !c->next);
         c = b->rich[2];
-        CHECK(c && c->kind == UX_LIST_ITEM && c->next && c->next->kind == UX_LIST_ITEM && !c->next->next);
+        CHECK(c && c->kind == UX_GROUP && c->next && c->next->kind == UX_LIST_ITEM && c->next->parent == c &&
+              c->next->next && c->next->next->kind == UX_LIST_ITEM && !c->next->next->next); /* a list group and its items */
         CHECK(!strcmp(b->cells[2].p, "i1 i2"));
         c = b->rich[3];
         CHECK(c && c->kind == UX_PARAGRAPH && c->next && c->next->kind == UX_TABLE && c->next->rich &&
               c->next->rich[1] && !c->next->rich[0]);
-        CHECK(!strcmp(b->cells[3].p, "t n1 n2"));
+        CHECK(!strcmp(b->cells[3].p, "tn1 n2")); /* docling joins the texts as they are */
     }
-    b = nth(&d, 1);
+    b = nth(&d, 2);
     CHECK(b && b->kind == UX_PARAGRAPH && !strcmp(b->text.p, "after") && !b->next);
-    CHECK(d.n_blocks == 2);
+    CHECK(d.n_blocks == 3);
     ux_doc_free(&d);
 }
 
@@ -610,8 +614,12 @@ static void test_rich(void)
     CHECK(b && b->spans[4].href.n == 2 && b->spans[5].fmt == UX_F_CODE);
     ux_doc_free(&d);
     CHECK(parse("html", "<p>x <b>y</b> <b>z</b> <a href='javascript:q'>w</a></p>", &d) == 0);
-    b = d.head;
-    CHECK(b && !strcmp(b->text.p, "x y z w") && b->n_spans == 4); /* two bold texts, as in docling */
+    b = d.head; /* docling: an inline group of four texts, two of them bold */
+    CHECK(b && b->kind == UX_GROUP && !strcmp(b->text.p, "group"));
+    b = nth(&d, 2);
+    CHECK(b && !strcmp(b->text.p, "y ") && b->n_spans == 1 && (b->spans[0].fmt & UX_F_BOLD));
+    b = nth(&d, 4);
+    CHECK(b && !strcmp(b->text.p, "w") && b->n_spans == 1 && b->spans[0].href.n == 12);
     ux_doc_free(&d);
 }
 

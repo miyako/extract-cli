@@ -19,6 +19,7 @@ typedef struct {
     int             inline_group; /* groups: an inline group (formatted runs) */
     const ux_span  *span;    /* texts: a run of b's text (inside an inline group) */
     int             caption;      /* texts: the caption of its parent picture */
+    int             cap_used;     /* captions: some table or picture names it */
     int             layer;        /* docling's content layer (UX_LAYER_*) */
     int             has_content_group; /* texts: text is the first child, an inline group */
     int             rich_cell;    /* groups: the content of a table cell */
@@ -60,6 +61,8 @@ int ux_block_mixed(const ux_block *b);
 ux_str ux_node_text(const ux_node *nd);
 unsigned ux_node_fmt(const ux_node *nd);
 int ux_link_safe(const ux_str *h);
+/* the caption node of a table or picture, NULL for none */
+const ux_node *ux_node_caption(const ux_tree *t, const ux_node *nd);
 ux_str ux_node_href(const ux_node *nd);
 
 

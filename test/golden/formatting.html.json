@@ -22,45 +22,6 @@
       },
       {
         "$ref": "#/texts/1"
-      },
-      {
-        "$ref": "#/groups/0"
-      },
-      {
-        "$ref": "#/groups/1"
-      },
-      {
-        "$ref": "#/groups/2"
-      },
-      {
-        "$ref": "#/texts/40"
-      },
-      {
-        "$ref": "#/groups/3"
-      },
-      {
-        "$ref": "#/texts/46"
-      },
-      {
-        "$ref": "#/texts/47"
-      },
-      {
-        "$ref": "#/pictures/0"
-      },
-      {
-        "$ref": "#/pictures/1"
-      },
-      {
-        "$ref": "#/pictures/2"
-      },
-      {
-        "$ref": "#/pictures/3"
-      },
-      {
-        "$ref": "#/texts/52"
-      },
-      {
-        "$ref": "#/groups/5"
       }
     ],
     "content_layer": "body",
@@ -71,7 +32,7 @@
     {
       "self_ref": "#/groups/0",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/texts/1"
       },
       "children": [
         {
@@ -142,7 +103,7 @@
     {
       "self_ref": "#/groups/1",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/texts/1"
       },
       "children": [
         {
@@ -174,7 +135,7 @@
     {
       "self_ref": "#/groups/2",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/texts/1"
       },
       "children": [
         {
@@ -218,7 +179,7 @@
     {
       "self_ref": "#/groups/3",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/texts/1"
       },
       "children": [
         {
@@ -255,7 +216,7 @@
     {
       "self_ref": "#/groups/5",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/texts/46"
       },
       "children": [
         {
@@ -291,7 +252,26 @@
       "parent": {
         "$ref": "#/body"
       },
-      "children": [],
+      "children": [
+        {
+          "$ref": "#/groups/0"
+        },
+        {
+          "$ref": "#/groups/1"
+        },
+        {
+          "$ref": "#/groups/2"
+        },
+        {
+          "$ref": "#/texts/40"
+        },
+        {
+          "$ref": "#/groups/3"
+        },
+        {
+          "$ref": "#/texts/46"
+        }
+      ],
       "content_layer": "body",
       "label": "title",
       "prov": [],
@@ -851,7 +831,7 @@
     {
       "self_ref": "#/texts/40",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/texts/1"
       },
       "children": [],
       "content_layer": "body",
@@ -883,7 +863,7 @@
       "orig": "",
       "text": "",
       "enumerated": false,
-      "marker": "-"
+      "marker": ""
     },
     {
       "self_ref": "#/texts/42",
@@ -947,14 +927,36 @@
         "script": "baseline"
       },
       "enumerated": false,
-      "marker": "-"
+      "marker": ""
     },
     {
       "self_ref": "#/texts/46",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/texts/1"
       },
-      "children": [],
+      "children": [
+        {
+          "$ref": "#/texts/47"
+        },
+        {
+          "$ref": "#/pictures/0"
+        },
+        {
+          "$ref": "#/pictures/1"
+        },
+        {
+          "$ref": "#/pictures/2"
+        },
+        {
+          "$ref": "#/pictures/3"
+        },
+        {
+          "$ref": "#/texts/52"
+        },
+        {
+          "$ref": "#/groups/5"
+        }
+      ],
       "content_layer": "body",
       "label": "section_header",
       "prov": [],
@@ -966,14 +968,14 @@
     {
       "self_ref": "#/texts/47",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/texts/46"
       },
       "children": [],
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": "Text before text after.",
-      "text": "Text before text after."
+      "orig": "Text before  text after.",
+      "text": "Text before  text after."
     },
     {
       "self_ref": "#/texts/48",
@@ -1027,11 +1029,11 @@
     {
       "self_ref": "#/texts/52",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/texts/46"
       },
       "children": [],
       "content_layer": "body",
-      "label": "text",
+      "label": "caption",
       "prov": [],
       "orig": "Caption without image",
       "text": "Caption without image"
@@ -1084,7 +1086,7 @@
     {
       "self_ref": "#/pictures/0",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/texts/46"
       },
       "children": [
         {
@@ -1107,7 +1109,7 @@
     {
       "self_ref": "#/pictures/1",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/texts/46"
       },
       "children": [
         {
@@ -1130,7 +1132,7 @@
     {
       "self_ref": "#/pictures/2",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/texts/46"
       },
       "children": [
         {
@@ -1153,7 +1155,7 @@
     {
       "self_ref": "#/pictures/3",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/texts/46"
       },
       "children": [
         {

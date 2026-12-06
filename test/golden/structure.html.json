@@ -22,27 +22,6 @@
       },
       {
         "$ref": "#/texts/1"
-      },
-      {
-        "$ref": "#/groups/0"
-      },
-      {
-        "$ref": "#/texts/5"
-      },
-      {
-        "$ref": "#/groups/1"
-      },
-      {
-        "$ref": "#/groups/3"
-      },
-      {
-        "$ref": "#/tables/0"
-      },
-      {
-        "$ref": "#/texts/12"
-      },
-      {
-        "$ref": "#/texts/13"
       }
     ],
     "content_layer": "body",
@@ -53,7 +32,7 @@
     {
       "self_ref": "#/groups/0",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/texts/1"
       },
       "children": [
         {
@@ -73,7 +52,7 @@
     {
       "self_ref": "#/groups/1",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/texts/1"
       },
       "children": [
         {
@@ -107,7 +86,7 @@
     {
       "self_ref": "#/groups/3",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/texts/1"
       },
       "children": [
         {
@@ -118,7 +97,7 @@
         }
       ],
       "content_layer": "body",
-      "name": "list",
+      "name": "ordered list",
       "label": "list"
     }
   ],
@@ -140,7 +119,29 @@
       "parent": {
         "$ref": "#/body"
       },
-      "children": [],
+      "children": [
+        {
+          "$ref": "#/groups/0"
+        },
+        {
+          "$ref": "#/texts/5"
+        },
+        {
+          "$ref": "#/groups/1"
+        },
+        {
+          "$ref": "#/groups/3"
+        },
+        {
+          "$ref": "#/tables/0"
+        },
+        {
+          "$ref": "#/texts/12"
+        },
+        {
+          "$ref": "#/texts/13"
+        }
+      ],
       "content_layer": "body",
       "label": "title",
       "prov": [],
@@ -187,13 +188,13 @@
       "content_layer": "body",
       "label": "text",
       "prov": [],
-      "orig": ", café 😀 - done",
+      "orig": ", café 😀 — done",
       "text": ", café 😀 - done"
     },
     {
       "self_ref": "#/texts/5",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/texts/1"
       },
       "children": [],
       "content_layer": "body",
@@ -214,7 +215,7 @@
       "orig": "one",
       "text": "one",
       "enumerated": false,
-      "marker": "-"
+      "marker": ""
     },
     {
       "self_ref": "#/texts/7",
@@ -232,7 +233,7 @@
       "orig": "two",
       "text": "two",
       "enumerated": false,
-      "marker": "-"
+      "marker": ""
     },
     {
       "self_ref": "#/texts/8",
@@ -246,7 +247,7 @@
       "orig": "two-a",
       "text": "two-a",
       "enumerated": false,
-      "marker": "-"
+      "marker": ""
     },
     {
       "self_ref": "#/texts/9",
@@ -260,7 +261,7 @@
       "orig": "three",
       "text": "three",
       "enumerated": false,
-      "marker": "-"
+      "marker": ""
     },
     {
       "self_ref": "#/texts/10",
@@ -274,7 +275,7 @@
       "orig": "uno",
       "text": "uno",
       "enumerated": true,
-      "marker": "1."
+      "marker": ""
     },
     {
       "self_ref": "#/texts/11",
@@ -288,12 +289,12 @@
       "orig": "dos",
       "text": "dos",
       "enumerated": true,
-      "marker": "2."
+      "marker": ""
     },
     {
       "self_ref": "#/texts/12",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/texts/1"
       },
       "children": [],
       "content_layer": "body",
@@ -309,7 +310,7 @@
     {
       "self_ref": "#/texts/13",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/texts/1"
       },
       "children": [],
       "content_layer": "body",
@@ -324,7 +325,7 @@
     {
       "self_ref": "#/tables/0",
       "parent": {
-        "$ref": "#/body"
+        "$ref": "#/texts/1"
       },
       "children": [],
       "content_layer": "body",
@@ -373,22 +374,10 @@
           },
           {
             "row_span": 1,
-            "col_span": 1,
+            "col_span": 2,
             "start_row_offset_idx": 1,
             "end_row_offset_idx": 2,
             "start_col_offset_idx": 0,
-            "end_col_offset_idx": 1,
-            "text": "span",
-            "column_header": false,
-            "row_header": false,
-            "row_section": false
-          },
-          {
-            "row_span": 1,
-            "col_span": 1,
-            "start_row_offset_idx": 1,
-            "end_row_offset_idx": 2,
-            "start_col_offset_idx": 1,
             "end_col_offset_idx": 2,
             "text": "span",
             "column_header": false,
@@ -408,10 +397,10 @@
             "row_section": false
           },
           {
-            "row_span": 1,
+            "row_span": 2,
             "col_span": 1,
             "start_row_offset_idx": 2,
-            "end_row_offset_idx": 3,
+            "end_row_offset_idx": 4,
             "start_col_offset_idx": 0,
             "end_col_offset_idx": 1,
             "text": "r",
@@ -439,18 +428,6 @@
             "start_col_offset_idx": 2,
             "end_col_offset_idx": 3,
             "text": "2",
-            "column_header": false,
-            "row_header": false,
-            "row_section": false
-          },
-          {
-            "row_span": 1,
-            "col_span": 1,
-            "start_row_offset_idx": 3,
-            "end_row_offset_idx": 4,
-            "start_col_offset_idx": 0,
-            "end_col_offset_idx": 1,
-            "text": "r",
             "column_header": false,
             "row_header": false,
             "row_section": false
@@ -525,11 +502,11 @@
           [
             {
               "row_span": 1,
-              "col_span": 1,
+              "col_span": 2,
               "start_row_offset_idx": 1,
               "end_row_offset_idx": 2,
               "start_col_offset_idx": 0,
-              "end_col_offset_idx": 1,
+              "end_col_offset_idx": 2,
               "text": "span",
               "column_header": false,
               "row_header": false,
@@ -537,10 +514,10 @@
             },
             {
               "row_span": 1,
-              "col_span": 1,
+              "col_span": 2,
               "start_row_offset_idx": 1,
               "end_row_offset_idx": 2,
-              "start_col_offset_idx": 1,
+              "start_col_offset_idx": 0,
               "end_col_offset_idx": 2,
               "text": "span",
               "column_header": false,
@@ -562,10 +539,10 @@
           ],
           [
             {
-              "row_span": 1,
+              "row_span": 2,
               "col_span": 1,
               "start_row_offset_idx": 2,
-              "end_row_offset_idx": 3,
+              "end_row_offset_idx": 4,
               "start_col_offset_idx": 0,
               "end_col_offset_idx": 1,
               "text": "r",
@@ -600,9 +577,9 @@
           ],
           [
             {
-              "row_span": 1,
+              "row_span": 2,
               "col_span": 1,
-              "start_row_offset_idx": 3,
+              "start_row_offset_idx": 2,
               "end_row_offset_idx": 4,
               "start_col_offset_idx": 0,
               "end_col_offset_idx": 1,

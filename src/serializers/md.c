@@ -208,7 +208,7 @@ static void put_piece(const w_ctx *c, const char *s, size_t n, unsigned fmt, con
 static void put_text_of(const w_ctx *c, const ux_node *r, ux_str txt, int mode)
 {
     ux_str h = ux_node_href(r);
-    if (r->kind == N_TEXT && r->b->kind == UX_FORMULA && !c->text_mode) { /* inline: $...$, as it is */
+    if (r->kind == N_TEXT && r->b->kind == UX_FORMULA) { /* inline: $...$, as it is (plain text too) */
         if (txt.n) {
             ux_buf_putc(c->out, '$');
             ux_buf_put(c->out, txt.p, txt.n);
@@ -227,6 +227,10 @@ static void put_text_of(const w_ctx *c, const ux_node *r, ux_str txt, int mode)
         ux_buf_free(&t);
         return;
     }
+    if (r->kind == N_TEXT && !r->span && r->b->kind == UX_CODE) { /* inline code item: a code span */
+        put_piece(c, txt.p, txt.n, ux_node_fmt(r) | UX_F_CODE, &h, mode);
+        return;
+    }
     put_piece(c, txt.p, txt.n, ux_node_fmt(r), &h, mode);
 }
 
@@ -242,6 +246,15 @@ static void put_item_text(const w_ctx *c, const ux_tree *t, const ux_node *nd, i
     } else {
         put_text_of(c, nd, nd->b->text, mode);
     }
+}
+
+/* append n bytes of b from offset at (the buffer may move as it grows) */
+static void buf_copy_within(ux_buf *b, size_t at, size_t n)
+{
+    if (!n || !ux_buf_reserve(b, n)) return;
+    memcpy(b->p + b->n, b->p + at, n);
+    b->n += n;
+    b->p[b->n] = '\0';
 }
 
 /* Render a table cell the way docling does: newlines to spaces, '|' to "&#124;". */
@@ -434,9 +447,9 @@ static void write_table_md(w_ctx *c, const ux_tree *t, size_t id)
             offs[r * cols + k] = cells.n;
             if (g < 0) render_cell(&cells, &b->cells[r * b->cols + k]);
             else if (k > 0 && ux_tree_cell_group(t, id, r, k - 1) == g) /* merged: the same text */
-                ux_buf_put(&cells, cells.p + offs[r * cols + k - 1], offs[r * cols + k] - offs[r * cols + k - 1]);
+                buf_copy_within(&cells, offs[r * cols + k - 1], offs[r * cols + k] - offs[r * cols + k - 1]);
             else if (r > 0 && ux_tree_cell_group(t, id, r - 1, k) == g)
-                ux_buf_put(&cells, cells.p + offs[(r - 1) * cols + k], offs[(r - 1) * cols + k + 1] - offs[(r - 1) * cols + k]);
+                buf_copy_within(&cells, offs[(r - 1) * cols + k], offs[(r - 1) * cols + k + 1] - offs[(r - 1) * cols + k]);
             else render_rich_cell(&cells, c, t, (size_t)g);
             if (r > 0) strip_from(&cells, offs[r * cols + k]); /* tabulate strips body cells, not headers */
         }
@@ -498,7 +511,7 @@ static void write_node(w_ctx *c, const ux_tree *t, size_t id, int indent, int fi
     size_t i;
 
     if (nd->layer) return; /* docling exports the body layer only */
-    if (nd->caption) return;   /* written with its table */
+    if (nd->caption && nd->cap_used) return; /* written with its table or picture; docling writes an unused one as text */
     if (nd->kind == N_GROUP && nd->inline_group) { /* a paragraph of runs */
         size_t mark = c->out->n, start;
         sep_block(c);
@@ -529,18 +542,23 @@ static void write_node(w_ctx *c, const ux_tree *t, size_t id, int indent, int fi
             ux_buf_free(&flat);
             return;
         }
-        if (b->text.n) { /* the caption first */
-            ux_str h = ux_node_href(&t->nodes[nd->cap_node - 1]);
-            sep_block(c);
-            put_piece(c, b->text.p, b->text.n, ux_node_fmt(&t->nodes[nd->cap_node - 1]), &h, 0);
+        { /* the caption first (docling: its text alone) */
+            const ux_node *cn = ux_node_caption(t, nd);
+            ux_str ct = cn && !cn->layer ? ux_node_text(cn) : (ux_str){"", 0};
+            if (ct.n) {
+                sep_block(c);
+                put_piece(c, ct.p, ct.n, 0, NULL, 0);
+            }
         }
         write_table_md(c, t, id); /* docling's text export keeps pipe tables too */
         return;
     }
     if (nd->kind == N_PICTURE) { /* docling: caption, then a placeholder in Markdown */
-        if (b->text.n) {
+        const ux_node *cn = ux_node_caption(t, nd);
+        ux_str ct = cn && !cn->layer ? ux_node_text(cn) : (ux_str){"", 0};
+        if (ct.n) {
             sep_block(c);
-            put_piece(c, b->text.p, b->text.n, 0, NULL, 0);
+            put_piece(c, ct.p, ct.n, 0, NULL, 0);
         }
         if (!c->text_mode) {
             sep_block(c);
@@ -564,7 +582,8 @@ static void write_node(w_ctx *c, const ux_tree *t, size_t id, int indent, int fi
         return;
     }
     switch (b->kind) {
-    case UX_LIST_ITEM:
+    case UX_LIST_ITEM: {
+        size_t piece0 = 1;
         /* first item of a top-level list starts a block; others a line */
         if (first_in_list && indent == 0) sep_block(c);
         else if (c->out->n) ux_buf_putc(c->out, '\n');
@@ -587,18 +606,72 @@ static void write_node(w_ctx *c, const ux_tree *t, size_t id, int indent, int fi
                 k += l;
             }
             if (!valid) {
+                size_t at = c->out->n;
                 if (!mn && nd->parent >= 0 && t->nodes[nd->parent].ordered) ux_buf_printf(c->out, "%zu. ", nd->ordinal);
                 else ux_buf_puts(c->out, "- ");
+                piece0 = c->out->n - at - 1;
+            } else {
+                for (piece0 = 0, k = 0; k < mn; k++) /* Python's len: code points */
+                    if (((unsigned char)m[k] & 0xC0) != 0x80) piece0++;
             }
             if (valid || alnum) {
                 ux_buf_put(c->out, m, mn);
                 ux_buf_putc(c->out, ' ');
             }
-        } else if (b->ordered) ux_buf_printf(c->out, "%zu. ", nd->ordinal);
-        else ux_buf_puts(c->out, "- ");
+        } else {
+            size_t at = c->out->n;
+            if (b->ordered) ux_buf_printf(c->out, "%zu. ", nd->ordinal);
+            else ux_buf_puts(c->out, "- ");
+            piece0 = c->out->n - at - 1;
+        }
         put_item_text(c, t, nd, 0); /* line breaks as in paragraphs */
-        for (i = nd->has_content_group ? 1 : 0; i < nd->n_children; i++) write_node(c, t, nd->children[i], indent, 0);
+        {
+            int cont = 0;
+            for (i = nd->has_content_group ? 1 : 0; i < nd->n_children; i++) {
+                const ux_node *k = &t->nodes[nd->children[i]];
+                if (!(k->kind == N_GROUP && ux_node_is_list(k))) cont = 1;
+            }
+            if (!cont) { /* only sub-lists: one line per item */
+                for (i = nd->has_content_group ? 1 : 0; i < nd->n_children; i++) write_node(c, t, nd->children[i], indent, 0);
+                return;
+            }
+        }
+        { /* docling-core's list continuations: the children as top-level blocks,
+           * indented to the content column, after a blank line (one newline when
+           * the marker has no text), and a blank line before the next item */
+            ux_buf tmp;
+            w_ctx tc = *c;
+            size_t lead = (size_t)indent * 4 + piece0 + 1, p0;
+            int line_start = 1;
+            ux_buf_init(&tmp);
+            tc.out = &tmp;
+            for (i = nd->has_content_group ? 1 : 0; i < nd->n_children; i++) {
+                const ux_node *k = &t->nodes[nd->children[i]];
+                if (k->kind == N_GROUP && ux_node_is_list(k)) {
+                    write_group(&tc, t, nd->children[i], 0); /* its first item separates */
+                } else {
+                    write_node(&tc, t, nd->children[i], 0, 1);
+                }
+            }
+            ux_buf_puts(c->out, !nd->has_content_group && !b->text.n ? "\n" : "\n\n");
+            for (p0 = 0; p0 < tmp.n; p0++) {
+                if (line_start) {
+                    size_t e = p0;
+                    while (e < tmp.n && tmp.p[e] != '\n' && (tmp.p[e] == ' ' || tmp.p[e] == '\t')) e++;
+                    if (e < tmp.n && tmp.p[e] != '\n') ux_buf_repeat(c->out, ' ', lead);
+                }
+                ux_buf_putc(c->out, tmp.p[p0]);
+                line_start = tmp.p[p0] == '\n';
+            }
+            /* docling's list drops the "\n" of its last item */
+            if (nd->parent < 0 || t->nodes[nd->parent].n_children == 0 ||
+                t->nodes[nd->parent].children[t->nodes[nd->parent].n_children - 1] != id)
+                ux_buf_putc(c->out, '\n');
+            if (tmp.oom) c->out->oom = 1;
+            ux_buf_free(&tmp);
+        }
         return;
+    }
     case UX_HEADING:
         sep_block(c);
         if (!c->text_mode && !c->in_cell) { /* docling: a heading in a cell is plain text */
@@ -607,12 +680,12 @@ static void write_node(w_ctx *c, const ux_tree *t, size_t id, int indent, int fi
         }
         put_item_text(c, t, nd, 1);
         break;
-    case UX_FORMULA: /* docling: $$...$$, nothing when empty */
+    case UX_FORMULA: /* docling: $$...$$ (plain text too), nothing when empty */
         if (!b->text.n) break;
         sep_block(c);
-        if (!c->text_mode) ux_buf_puts(c->out, "$$");
+        ux_buf_puts(c->out, "$$");
         ux_buf_put(c->out, b->text.p, b->text.n);
-        if (!c->text_mode) ux_buf_puts(c->out, "$$");
+        ux_buf_puts(c->out, "$$");
         break;
     case UX_CODE:
         if (c->text_mode && !b->text.n) break; /* docling: an empty code item adds nothing */

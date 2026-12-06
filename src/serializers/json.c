@@ -155,7 +155,8 @@ static void write_text(ux_jw *w, const ux_tree *t, size_t id)
     }
     write_comment_refs(w, t, id);
     ux_jw_key(w, "orig");
-    ux_jw_str(w, text.p, text.n);
+    if (!nd->span && !nd->has_content_group && b->orig.p) ux_jw_str(w, b->orig.p, b->orig.n);
+    else ux_jw_str(w, text.p, text.n);
     ux_jw_key(w, "text");
     ux_jw_str(w, text.p, text.n);
     write_formatting(w, ux_node_fmt(nd), ux_node_href(nd));
@@ -204,9 +205,16 @@ static void write_cell(ux_jw *w, const ux_tree *t, size_t id, size_t r, size_t c
     ux_jw_key(w, "start_col_offset_idx"); ux_jw_uint(w, c);
     ux_jw_key(w, "end_col_offset_idx"); ux_jw_uint(w, c + cs);
     ux_jw_key(w, "text"); ux_jw_str(w, s->p, s->n);
-    ux_jw_key(w, "column_header"); ux_jw_bool(w, !empty_slot && r < b->header_rows);
-    ux_jw_key(w, "row_header"); ux_jw_bool(w, !empty_slot && r >= b->header_rows && c < b->header_cols);
-    ux_jw_key(w, "row_section"); ux_jw_bool(w, 0);
+    if (b->cell_flags) {
+        unsigned f = empty_slot ? 0 : b->cell_flags[r * b->cols + c];
+        ux_jw_key(w, "column_header"); ux_jw_bool(w, (f & UX_CELL_COL_HEADER) != 0);
+        ux_jw_key(w, "row_header"); ux_jw_bool(w, (f & UX_CELL_ROW_HEADER) != 0);
+        ux_jw_key(w, "row_section"); ux_jw_bool(w, (f & UX_CELL_ROW_SECTION) != 0);
+    } else {
+        ux_jw_key(w, "column_header"); ux_jw_bool(w, !empty_slot && r < b->header_rows);
+        ux_jw_key(w, "row_header"); ux_jw_bool(w, !empty_slot && r >= b->header_rows && c < b->header_cols);
+        ux_jw_key(w, "row_section"); ux_jw_bool(w, 0);
+    }
     if (g >= 0 && !in_grid) { /* docling's RichTableCell: the cell's items are in a group (the grid keeps a plain cell) */
         char ref[48];
         ux_jw_key(w, "fillable"); ux_jw_bool(w, 0);
@@ -339,9 +347,9 @@ static void write_picture(ux_jw *w, const ux_tree *t, size_t id)
     for (k = 0; k < 3; k++) {
         ux_jw_key(w, empty[k]);
         ux_jw_arr(w);
-        if (k == 0 && (t->nodes[id].cap_node || t->nodes[id].n_children)) { /* the caption */
+        if (k == 0 && ux_node_caption(t, &t->nodes[id])) { /* the caption */
             char ref[48];
-            ux_tree_ref(t, t->nodes[id].cap_node ? t->nodes[id].cap_node - 1 : t->nodes[id].children[0], ref, sizeof ref);
+            ux_tree_ref(t, (size_t)(ux_node_caption(t, &t->nodes[id]) - t->nodes), ref, sizeof ref);
             ux_jw_obj(w);
             ux_jw_key(w, "$ref");
             ux_jw_cstr(w, ref);
@@ -416,6 +424,12 @@ int ux_ser_json(const ux_doc *d, const ux_ser_opts *o, ux_buf *out)
         ux_jw_key(&w, "name");
         if (t.nodes[i].section) {
             ux_jw_str(&w, t.nodes[i].section->text.p, t.nodes[i].section->text.n);
+        } else if (t.nodes[i].rich_cell && t.nodes[i].parent >= 0 && t.nodes[t.nodes[i].parent].b &&
+                   t.nodes[t.nodes[i].parent].b->rich_names &&
+                   t.nodes[t.nodes[i].parent].b->rich_names[t.nodes[i].cell_r * t.nodes[t.nodes[i].parent].b->cols + t.nodes[i].cell_c].p) {
+            const ux_block *tb = t.nodes[t.nodes[i].parent].b;
+            const ux_str *nm = &tb->rich_names[t.nodes[i].cell_r * tb->cols + t.nodes[i].cell_c];
+            ux_jw_str(&w, nm->p, nm->n);
         } else if (t.nodes[i].rich_cell) { /* docling: rich_cell_group_<tables so far>_<col>_<row> */
             char name[96];
             snprintf(name, sizeof name, "rich_cell_group_%zu_%zu_%zu", t.nodes[i].cell_tables,

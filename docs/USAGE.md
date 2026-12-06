@@ -77,7 +77,7 @@ JSON line:
 | --- | --- | --- |
 | txt | fallback for text | one paragraph per blank-line-separated run; line breaks inside are kept |
 | md | `.md`/`.markdown` text | CommonMark blocks (ATX/setext headings, nested lists, block quotes, fenced and indented code) and GFM tables; inline markup becomes formatted runs (emphasis, `~~strike~~`, code spans, inline, reference and auto links; images and inline HTML dropped), hard line breaks kept |
-| html | `<!doctype html`, `<html`, `<head`, `<body` | h1–h6, p, nested ul/ol/li, tables with colspan/rowspan, a `<caption>` and rich cells (decided as docling does: formatting, links, `<br>`, pictures, several blocks or a nested table), `<br>` as a line break (two or more end a paragraph), docling's Unicode clean-up (no-break spaces, dashes, curly quotes, invisible marks), a `<p>` holding only code as a code block, pre, blockquote; b/strong, i/em/var, u/ins, s/del/strike, sub, sup, code/kbd/samp and `a href` as formatting (a heading keeps it only when it covers the whole heading); `img` as a picture captioned by its `figcaption` or alt text (a picture inside a paragraph follows it); script/style/template skipped; as in docling, the `<title>` is a furniture-layer title and everything before the first heading outside lists and tables, and inside `<footer>`, is furniture: in the JSON only, not in md, text or html (an e-mail HTML body has neither); charset from BOM, `<meta>`, `--charset`, then UTF-8/Windows-1252 |
+| html | `<!doctype html`, `<html`, `<head`, `<body` | docling's HTML backend, ported: the page is parsed as Beautiful Soup's `html.parser` does (no implied end tags, entities as Python's `html.unescape`), then mended as docling mends it (implied `</p>`/`</li>` closed, stray paragraphs fixed, `<br>` kept as line breaks). The result is docling's tree: each heading opens a `header-N` section group that holds what follows it; h1–h6, p, nested ul/ol/li with `start` and markers, description lists (dl/dt/dd), `<details>`/`<summary>`, `<footer>` (a furniture `footer` group), `<figure>`, `<pre>` and code-only paragraphs as code with a language hint or a detected language, checkboxes (`<input type=checkbox>` and checkbox-like classes), other inputs as text, stamp and signature blocks; tables as docling sizes them (the width of the first row, colspan/rowspan, `thead`/`tfoot` order, row and column headers, `row_section` rows) with rich cells (formatting, links, several blocks, lists, pictures or a nested table become a group the cell refers to); b/strong, i/em/var, u/ins, s/del/strike, sub, sup, code/kbd/samp and `a href` as formatting, mixed text as `inline` groups; `img` as a picture captioned by its `figcaption` or alt text; docling's Unicode clean-up; script, noscript, style, template and hidden elements skipped; the `<title>` and everything before the first heading (outside lists and tables) are furniture: in the JSON only, not in md, text or html (an e-mail HTML body has neither); charset from BOM, XML declaration or `<meta>`, `--charset`, then UTF-8/Windows-1252 |
 | csv | `.csv`/`.tsv` text | RFC 4180 quoting; delimiter sniffed from `,` `;` tab `|`; first row is the header |
 | docx | ZIP with `word/document.xml` | as docling's Word backend: Title and Heading *n* styles (and `outlineLvl`, `basedOn` chains, numbered headings) become a title and headings; numbering definitions and `List …` styles give bullet/numbered lists with their markers, nesting, resumed numbering and lists nested by indentation; Code-styled paragraphs become code blocks with a detected language; checkboxes; tables with `gridSpan`/`vMerge`/`gridBefore`/`gridAfter`, rich cells as docling decides them (several paragraphs, formatted runs, pictures, text boxes, nested tables) and single-cell tables unwrapped into the text; pictures (DrawingML and VML, grouped pictures in a picture area), charts as pictures with their data, text boxes and shape text; equations (OMML) as LaTeX `formula` items — inline in their paragraph, standalone, in list items, and as `$…$` in table cells; headers and footers per section (first page, even pages, linked to the previous section) and footnotes/endnotes as furniture; comments in the notes layer with the items they refer to; hidden text in the invisible layer; run bold, italic, underline, strike and sub/superscript, and external hyperlinks; tabs and line breaks kept; deleted revisions, field codes and `mc:Fallback` skipped |
 | xlsx/xlsm | ZIP with `xl/workbook.xml` | as docling's Excel backend: a `sheet` group per sheet (hidden sheets in the invisible layer), one table per connected region of values and merged cells (a merged title row over a header row becomes a text), merged cells as one cell with its span; values as openpyxl reads them and docling formats them (dates, times and durations from built-in and custom number formats in the 1900 and 1904 systems, currencies, percentages, `True`/`False`); pictures, charts (title as caption, chart type as classification, cached series as chart data) and images placed in cells (rich cells holding a picture with its alt text); items in sheet cell coordinates, listed by their top row; cell comments, legacy and threaded, as notes-layer comment groups linked from the table they are on |
@@ -193,8 +193,9 @@ compatibility and another spec's choice conflicted, docling won:
    rather than `DIR/<to>/<stem>.<ext>`.
 3. **Page breaks** are not written into Markdown (docling's default has no
    page-break placeholder). The IR keeps `UX_PAGEBREAK` for paged formats.
-4. **Text output** keeps pipe tables and list markers, as docling's text
-   export does, instead of `"  |  "`-joined cells.
+4. **Text output** keeps pipe tables, list markers and `$…$`/`$$…$$`
+   around formulas, as docling's text export does, instead of
+   `"  |  "`-joined cells.
 5. **Headings.** IR level 1 is docling's `title`; level *n* > 1 is
    `section_header` with `level` *n*−1.
 6. **List items** are separate IR blocks with a depth and a list id; the
@@ -240,12 +241,10 @@ compatibility and another spec's choice conflicted, docling won:
   lists, pictures or a nested table becomes a group of items that the
   cell refers to, as in docling) come from HTML and docx; in other
   formats a cell is plain text. xlsx, pptx and PDF text carries no formatting.
-- HTML: runs from different elements stay apart as in docling, but a
-  paragraph without formatting is one text item (docling may split it
-  into an inline group of plain runs), and the text around a picture
-  inside a paragraph is joined with one space (docling leaves two).
-  `<footer>` content is furniture but not wrapped in docling's `footer`
-  section group.
+- HTML: docling's own HTML tests give the same JSON and Markdown (31 of
+  32 files; the other has a form, which docling turns into key-value
+  items and extract reads as ordinary text). Forms and their fields are
+  not extracted as key-value items. Pictures carry no image data.
 - msg: HTML bodies keep their bold, italic and links as Markdown markers
   in the text, as docling writes them. A body stored only as compressed
   RTF is read (HTML encapsulated in RTF as HTML); docling gives no body
@@ -269,8 +268,10 @@ compatibility and another spec's choice conflicted, docling won:
 Inline Markdown search (link text, code spans) looks at most 4 KiB ahead,
 which keeps inputs full of unmatched `[` or `` ` `` linear; emphasis
 matching stops after about 4 million steps per paragraph and leaves the
-rest as literal text. HTML lists
-nest at most 16 levels deep and Markdown lists 16 (deeper items share the
-deepest level); tables are capped at 512 (HTML), 256 (Markdown) and 4096
-(CSV) columns. Spreadsheets keep at most 4 million cells per sheet; extra
+rest as literal text. HTML elements nest at most 4 × `--max-depth`
+(256) deep, deeper content going to the deepest element kept; an HTML
+cell spans at most 1000 columns and 65534 rows, and a table that would
+not fit in memory fails the file with `E_NOMEM`. Markdown lists nest 16
+levels deep (deeper items share the deepest level); tables are capped at
+256 (Markdown) and 4096 (CSV) columns. Spreadsheets keep at most 4 million cells per sheet; extra
 cells are dropped with a warning.

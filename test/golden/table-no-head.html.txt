@@ -7,13 +7,12 @@ Data
 
 Definitions
 
-Term
-
-Meaning of the term
+- Term
+    - Meaning of the term
 
 Unclosed paragraph
 
-Second one <not a tag> © &unknown; ©
+Second one <not a tag> © &unknown ©
 
 1. first
 2. second
