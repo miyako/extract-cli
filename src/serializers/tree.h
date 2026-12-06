@@ -32,6 +32,7 @@ typedef struct {
     long           *merge_of;     /* tables with merges: rows*cols indexes into b->merges, -1 */
     size_t          cap_node;     /* tables: their caption's node + 1, 0 for none */
     const ux_block *section;      /* groups: the UX_SECTION block of a sheet or slide group */
+    int             field;        /* groups: 1 a field region, 2 a field item (their own arrays) */
 } ux_node;
 
 typedef struct {
@@ -39,7 +40,7 @@ typedef struct {
     size_t   n, cap;
     size_t  *body;
     size_t   n_body, cap_body;
-    size_t   n_texts, n_tables, n_groups, n_pictures;
+    size_t   n_texts, n_tables, n_groups, n_pictures, n_fregions, n_fitems;
     /* doc->tree: the node of each block, a hash by block address */
     int      explicit_tree;
     struct ux_tree_slot { const ux_block *b; long node; } *map;

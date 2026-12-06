@@ -1,0 +1,70 @@
+%PDF-1.6
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R 7 0 R 8 0 R 11 0 R 12 0 R 13 0 R] >> >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [6 0 R 7 0 R 9 0 R 10 0 R 11 0 R 12 0 R 13 0 R] >>
+endobj
+4 0 obj
+<< /Length 307 >>
+stream
+BT /F1 14 Tf 72 740 Td (Membership form) Tj ET
+BT /F1 11 Tf 72 700 Td (Name:) Tj ET
+BT /F1 11 Tf 72 670 Td (Postal address) Tj ET
+BT /F1 11 Tf 95 613 Td (Paper copy) Tj ET
+BT /F1 11 Tf 95 593 Td (Email only) Tj ET
+BT /F1 11 Tf 72 560 Td (Country:) Tj ET
+BT /F1 11 Tf 72 520 Td (Thank you for joining.) Tj ET
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+6 0 obj
+<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /V <FEFF0052006F007300610020004C00FC0063006B> /F 4 /Rect [120 695 380 712] /P 3 0 R >>
+endobj
+7 0 obj
+<< /Type /Annot /Subtype /Widget /FT /Tx /T (address) /V (12 Harbour Road) /F 4 /Rect [72 640 380 664] /P 3 0 R >>
+endobj
+8 0 obj
+<< /FT /Btn /Ff 49152 /T (delivery) /V /email /Kids [9 0 R 10 0 R] >>
+endobj
+9 0 obj
+<< /Type /Annot /Subtype /Widget /Parent 8 0 R /AS /Off /F 4 /Rect [72 609 84 621] /P 3 0 R >>
+endobj
+10 0 obj
+<< /Type /Annot /Subtype /Widget /Parent 8 0 R /AS /email /F 4 /Rect [72 589 84 601] /P 3 0 R >>
+endobj
+11 0 obj
+<< /Type /Annot /Subtype /Widget /FT /Ch /Ff 131072 /T (country) /V (Norway) /Opt [(Norway) (Peru)] /F 4 /Rect [130 555 260 572] /P 3 0 R >>
+endobj
+12 0 obj
+<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (submit) /F 4 /Rect [400 500 470 520] /P 3 0 R >>
+endobj
+13 0 obj
+<< /Type /Annot /Subtype /Widget /FT /Tx /T (secret) /V (hidden) /F 6 /Rect [400 470 470 490] /P 3 0 R >>
+endobj
+xref
+0 14
+0000000000 65535 f 
+0000000009 00000 n 
+0000000123 00000 n 
+0000000180 00000 n 
+0000000362 00000 n 
+0000000720 00000 n 
+0000000790 00000 n 
+0000000943 00000 n 
+0000001073 00000 n 
+0000001158 00000 n 
+0000001268 00000 n 
+0000001381 00000 n 
+0000001538 00000 n 
+0000001659 00000 n 
+trailer
+<< /Size 14 /Root 1 0 R >>
+startxref
+1781
+%%EOF

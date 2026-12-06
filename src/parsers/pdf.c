@@ -145,6 +145,7 @@ typedef struct {
     size_t mk_len;      /* bytes of the marker (with its space) to strip */
     int    intab;       /* taken by a table drawn without rules */
     int    infig;       /* drawn by a form XObject smaller than the page (a figure) */
+    size_t field;       /* the key of form field widget field - 1 (0: none) */
 } pline;
 
 typedef struct {
@@ -163,6 +164,7 @@ typedef struct {
     /* size histogram (half points) weighted by characters */
     double  hist[400];
     pdf_tablelist tabs; /* tables drawn with rules */
+    pdf_annots ann;     /* form field widgets and links */
 } layout;
 
 static int is_bullet_cp(uint32_t cp)
@@ -928,8 +930,8 @@ typedef struct {
     double size;
     size_t nchars, nlines;
     int    bold, mono, italic;
-    int    marker, pic; /* pic: 1 picture, 2 table */
-    size_t tab;         /* table index (pic 2) */
+    int    marker, pic; /* pic: 1 picture, 2 table, 3 form field */
+    size_t tab;         /* table index (pic 2), widget index (pic 3) */
     size_t mk;          /* bytes of list marker (with its space) just before off */
     double last_x1;
     int    ends_hyphen;
@@ -1307,6 +1309,134 @@ static int refs_heading(const char *s, size_t n)
     return 0;
 }
 
+/* ---------------------------------------------------------- form fields */
+
+/* The printed text that names each widget: for a check box the line just
+ * right of it on its row (else just left), for a text field the line just
+ * left of it on its row (else just above it). A line names one widget. */
+static void field_keys(layout *L)
+{
+    size_t k, pno;
+    for (k = 0; k < L->ann.nw; k++) {
+        pdf_widget *w = &L->ann.w[k];
+        size_t first, last, i, best = (size_t)-1, pass;
+        double wh = w->y1 - w->y0;
+        pno = w->page;
+        if (!pno || pno > L->npages) continue;
+        first = L->page_first[pno - 1];
+        last = pno < L->npages ? L->page_first[pno] : L->n;
+        for (pass = 0; pass < 3 && best == (size_t)-1; pass++) {
+            /* check box: right, left; text field: left, above */
+            int side = w->type == PDF_FIELD_CHECK ? (pass == 0 ? 1 : pass == 1 ? -1 : 0) : (pass == 0 ? -1 : pass == 1 ? 2 : 0);
+            double bestd = 1e30;
+            if (!side) break;
+            for (i = first; i < last; i++) {
+                const pline *l = &L->v[i];
+                double lh = l->y1 - l->y0, mh = fmin(lh, wh), ov, d;
+                if (l->furniture || l->field) continue;
+                if (side == 2) { /* above, overlapping it across */
+                    d = l->y0 - w->y1;
+                    if (d < -0.3 * lh || d > 1.5 * lh || l->x1 <= w->x0 || l->x0 >= w->x1) continue;
+                } else {
+                    ov = fmin(l->y1, w->y1) - fmax(l->y0, w->y0);
+                    if (mh <= 0 || ov < 0.4 * mh) continue;
+                    d = side > 0 ? l->x0 - w->x1 : w->x0 - l->x1;
+                    if (d < -2 || d > 4 * fmax(lh, l->size)) continue;
+                }
+                if (d < bestd) {
+                    bestd = d;
+                    best = i;
+                }
+            }
+        }
+        if (best != (size_t)-1) {
+            w->key = best;
+            L->v[best].field = k + 1;
+        }
+    }
+}
+
+/* the link whose box covers most of a paragraph's (60% at least), or NULL */
+static const pdf_link *para_link(const layout *L, const para *p)
+{
+    size_t k;
+    double area = (p->x1 - p->x0) * (p->y1 - p->y0);
+    const pdf_link *best = NULL;
+    double bo = 0;
+    if (area <= 0) return NULL;
+    for (k = 0; k < L->ann.nl; k++) {
+        const pdf_link *l = &L->ann.l[k];
+        double ix, iy;
+        if (l->page != p->page) continue;
+        ix = fmin(l->x1, p->x1) - fmax(l->x0, p->x0);
+        iy = fmin(l->y1, p->y1) - fmax(l->y0, p->y0);
+        if (ix > 0 && iy > 0 && ix * iy >= 0.6 * area && ix * iy > bo) {
+            bo = ix * iy;
+            best = l;
+        }
+    }
+    return best;
+}
+
+static void set_box(ux_block *b, const layout *L, size_t page, double x0, double y0, double x1, double y1)
+{
+    double bb[4] = {x0, y0, x1, y1};
+    size_t pi = page - 1;
+    if (L->turn[pi]) turn_box(L->turn[pi], L->dw[pi], L->dh[pi], bb, 1);
+    b->prov.page = page;
+    b->prov.has_bbox = 1;
+    b->prov.l = bb[0];
+    b->prov.b = bb[1];
+    b->prov.r = bb[2];
+    b->prov.t = bb[3];
+}
+
+/* a form field: its item in the current region (made when there is none) */
+static int emit_field(ux_doc *doc, const layout *L, const para *p, ux_block **region)
+{
+    const pdf_widget *w = &L->ann.w[p->tab];
+    ux_block *it, *v;
+    if (!*region) {
+        ux_block *r = ux_doc_new_block(doc, UX_GROUP);
+        if (!r) return UX_E_NOMEM;
+        r->level = UX_GROUP_FIELD_REGION;
+        set_box(r, L, w->page, w->x0, w->y0, w->x1, w->y1);
+        ux_doc_push(doc, r);
+        *region = r;
+    } else if ((*region)->prov.page == w->page) { /* the region covers its widgets */
+        ux_block *r = *region;
+        r->prov.l = fmin(r->prov.l, w->x0);
+        r->prov.b = fmin(r->prov.b, w->y0);
+        r->prov.r = fmax(r->prov.r, w->x1);
+        r->prov.t = fmax(r->prov.t, w->y1);
+    }
+    it = ux_doc_new_block(doc, UX_GROUP);
+    if (!it) return UX_E_NOMEM;
+    it->level = UX_GROUP_FIELD_ITEM;
+    it->parent = *region;
+    ux_doc_push(doc, it);
+    if (w->key != (size_t)-1) {
+        const pline *l = &L->v[w->key];
+        ux_block *kb = ux_doc_add_text(doc, UX_PARAGRAPH, 6, L->text.p + l->off, l->n);
+        if (!kb) return UX_E_NOMEM;
+        kb->parent = it;
+        set_box(kb, L, w->page, l->x0, l->y0, l->x1, l->y1);
+    }
+    v = ux_doc_add_text(doc, UX_PARAGRAPH, 7, L->ann.text.p + w->off, w->len);
+    if (!v) return UX_E_NOMEM;
+    v->parent = it;
+    v->ordered = 1; /* fillable */
+    v->orig = ux_doc_str(doc, L->ann.text.p + w->ooff, w->olen);
+    if (!v->orig.p) return UX_E_NOMEM;
+    set_box(v, L, w->page, w->x0, w->y0, w->x1, w->y1);
+    if (w->type == PDF_FIELD_CHECK) { /* the check box, under the value */
+        ux_block *cb = ux_doc_add_text(doc, UX_PARAGRAPH, w->on ? 3 : 2, "", 0);
+        if (!cb) return UX_E_NOMEM;
+        cb->parent = v;
+    }
+    return 0;
+}
+
 /* ------------------------------------------------------------ the parser */
 
 static int emit(ux_doc *doc, const layout *L, const paras *P)
@@ -1315,6 +1445,7 @@ static int emit(ux_doc *doc, const layout *L, const paras *P)
     double body = body_size(L);
     unsigned list_id = 0;
     int last_list = 0, in_refs = 0;
+    ux_block *region = NULL; /* the form fields being emitted */
     for (i = 0; i < P->n; i++) {
         const para *p = &P->v[i];
         const char *s = P->text.p + p->off;
@@ -1326,6 +1457,12 @@ static int emit(ux_doc *doc, const layout *L, const paras *P)
             page++;
         }
         page = p->page;
+        if (p->pic == 3) { /* consecutive form fields share a region */
+            if (emit_field(doc, L, p, &region)) return UX_E_NOMEM;
+            last_list = 0;
+            continue;
+        }
+        region = NULL;
         if (p->pic == 2) {
             const pdf_table *tb = &L->tabs.v[p->tab];
             size_t c;
@@ -1380,6 +1517,25 @@ static int emit(ux_doc *doc, const layout *L, const paras *P)
         }
         if (!b) return UX_E_NOMEM;
         if (b->kind == UX_HEADING) in_refs = refs_heading(b->text.p, b->text.n);
+        if (!p->pic && b->text.n) { /* a link over the paragraph: its target */
+            const pdf_link *lk = para_link(L, p);
+            if (lk) {
+                ux_buf u;
+                ux_buf_init(&u);
+                ux_url_normalize(&u, L->ann.text.p + lk->off, lk->len);
+                b->spans = (ux_span *)ux_arena_alloc(&doc->arena, sizeof *b->spans);
+                if (!b->spans || u.oom) {
+                    ux_buf_free(&u);
+                    return UX_E_NOMEM;
+                }
+                b->spans[0].start = 0;
+                b->spans[0].len = b->text.n;
+                b->spans[0].fmt = 0;
+                b->spans[0].href = ux_doc_str(doc, u.p ? u.p : "", u.n);
+                b->n_spans = b->spans[0].href.p ? 1 : 0;
+                ux_buf_free(&u);
+            }
+        }
         b->prov.page = p->page;
         b->prov.has_bbox = 1;
         {
@@ -1783,7 +1939,7 @@ static int unruled_tables(layout *L, size_t page, size_t first, size_t last, con
     for (i = first; i < last; i++) {
         const pline *l = &L->v[i];
         double cx = (l->x0 + l->x1) / 2, cy = (l->y0 + l->y1) / 2;
-        if (l->furniture || l->intab || l->infig) continue;
+        if (l->furniture || l->intab || l->infig || l->field) continue;
         for (k = 0; k < npics; k++)
             if (pics[k].pic == 1 && cx > pics[k].x0 && cx < pics[k].x1 && cy > pics[k].y0 && cy < pics[k].y1) break;
         if (k < npics) continue;
@@ -1974,6 +2130,29 @@ static int page_layout(layout *L, paras *P, size_t page)
         rc = -1;
         goto out;
     }
+    for (k = 0; k < L->ann.nw; k++) { /* form fields, with their key */
+        const pdf_widget *wd = &L->ann.w[k];
+        item it;
+        if (wd->page != page) continue;
+        memset(&it, 0, sizeof it);
+        it.x0 = wd->x0;
+        it.y0 = wd->y0;
+        it.x1 = wd->x1;
+        it.y1 = wd->y1;
+        if (wd->key != (size_t)-1) {
+            const pline *l = &L->v[wd->key];
+            it.x0 = fmin(it.x0, l->x0);
+            it.y0 = fmin(it.y0, l->y0);
+            it.x1 = fmax(it.x1, l->x1);
+            it.y1 = fmax(it.y1, l->y1);
+        }
+        it.pic = 3;
+        it.idx = k;
+        if (item_push(&items, it)) {
+            rc = -1;
+            goto out;
+        }
+    }
     for (k = 0; k < L->tabs.n; k++) { /* tables, placed as pictures are */
         const pdf_table *tb = &L->tabs.v[k];
         item it;
@@ -2000,7 +2179,7 @@ static int page_layout(layout *L, paras *P, size_t page)
         item it;
         double cx = (l->x0 + l->x1) / 2, cy = (l->y0 + l->y1) / 2;
         int inside = 0;
-        if (l->furniture || l->intab) continue;
+        if (l->furniture || l->intab || l->field) continue;
         for (k = 0; k < items.n; k++) /* text drawn on a picture belongs to it */
             if (items.v[k].pic == 1 && cx > items.v[k].x0 && cx < items.v[k].x1 && cy > items.v[k].y0 && cy < items.v[k].y1)
                 inside = 1;
@@ -2105,6 +2284,8 @@ int ux_parse_pdf(const uint8_t *data, size_t len, const ux_parse_opts *o, ux_doc
         if (!L.turn[i] && pdf_find_tables(&R, i + 1, &L.tabs))
             ux_doc_warn(doc, UX_E_NOMEM, i + 1, "pdf: page %zu: out of memory", i + 1);
         if (build_lines(&L, &R, i + 1)) ux_doc_warn(doc, UX_E_NOMEM, i + 1, "pdf: page %zu: out of memory", i + 1);
+        if (!L.turn[i] && pdf_page_annots(&p, pages.v[i].page, bx, i + 1, &L.ann))
+            ux_doc_warn(doc, UX_E_NOMEM, i + 1, "pdf: page %zu: out of memory", i + 1);
         for (k = 0; k < R.nimg; k++) {
             if (L.nimg == L.capimg) {
                 size_t nc = L.capimg ? L.capimg * 2 : 32;
@@ -2130,6 +2311,7 @@ int ux_parse_pdf(const uint8_t *data, size_t len, const ux_parse_opts *o, ux_doc
         ux_buf_free(&R.text);
     }
     mark_furniture(&L);
+    field_keys(&L);
     {   /* EXTRACT_PDF_DEBUG=lines prints every line (development aid) */
         const char *e = getenv("EXTRACT_PDF_DEBUG");
         if (e && !strcmp(e, "lines"))
@@ -2173,6 +2355,7 @@ done:
     free(L.img);
     free(L.img_page);
     pdf_tables_free(&L.tabs);
+    pdf_annots_free(&L.ann);
     ux_buf_free(&L.text);
     free(P.v);
     ux_buf_free(&P.text);

@@ -24,7 +24,8 @@ typedef enum {
     UX_PARAGRAPH, /* level 1: docling's "paragraph" label (slides), 2 an unchecked
                    * and 3 a checked checkbox, 4 a footnote, 5 a caption (with
                    * doc->tree: of the picture it is under, or of the table
-                   * naming it), else "text" */
+                   * naming it), 6 a form field's key ("field_key"), 7 its value
+                   * ("field_value"; ordered: kind "fillable"), else "text" */
     UX_LIST_ITEM, /* level = depth (0-based), ordered, list_id groups  */
     UX_TABLE,
     UX_CODE,
@@ -64,7 +65,9 @@ typedef enum {
 #define UX_GROUP_INLINE  2
 #define UX_GROUP_COMMENT 3 /* "comment_section" */
 #define UX_GROUP_PICTURE 4 /* "picture_area" */
-#define UX_GROUP_OTHER   5 /* "unspecified" */ /* docling's "comment_section": the comments on one cell or of one slide comment */
+#define UX_GROUP_OTHER   5 /* "unspecified" */
+#define UX_GROUP_FIELD_REGION 6 /* "field_region": form fields (docling's field_regions) */
+#define UX_GROUP_FIELD_ITEM   7 /* "field_item": one field, its key and value (field_items) */ /* docling's "comment_section": the comments on one cell or of one slide comment */
 
 typedef struct {
     size_t page;       /* 1-based page/slide/sheet, 0 = unknown */
@@ -158,7 +161,9 @@ typedef struct ux_block {
     const struct ux_block **targets;
     size_t   n_targets;
     /* with doc->tree: the block whose node this one's goes under (a group,
-     * heading, title, text or list item), NULL for the body or the cell */
+     * heading, title, text or list item), NULL for the body or the cell.
+     * Without doc->tree only groups (UX_GROUP) and blocks naming a parent
+     * are placed this way: form fields in an otherwise flat document. */
     const struct ux_block *parent;
     struct ux_block *next;
 } ux_block;

@@ -271,6 +271,42 @@ int  pdf_bidi_line(ux_buf *text, size_t off);
 int  pdf_find_tables(pdf_runs *R, size_t page, pdf_tablelist *out);
 void pdf_tables_free(pdf_tablelist *t);
 
+/* --------------------------------------------------------- annotations */
+
+enum { PDF_FIELD_TEXT = 1, PDF_FIELD_CHECK = 2 };
+
+typedef struct {
+    size_t page;
+    double x0, y0, x1, y1;   /* page space, as runs */
+    int    type;             /* PDF_FIELD_* */
+    int    on;               /* a check box or radio button that is selected */
+    size_t off, len;         /* the value (text fields), in pdf_annots.text */
+    size_t ooff, olen;       /* docling's orig: the value, or "/" and the state name */
+    size_t key;              /* the line that names it, (size_t)-1 for none */
+} pdf_widget;
+
+typedef struct {
+    size_t page;
+    double x0, y0, x1, y1;
+    size_t off, len;         /* the URI, in pdf_annots.text */
+} pdf_link;
+
+typedef struct {
+    pdf_widget *w;
+    size_t      nw, capw;
+    pdf_link   *l;
+    size_t      nl, capl;
+    ux_buf      text;
+} pdf_annots;
+
+/* The form field widgets (text, check box, radio button, choice) and URI
+ * links of a page, in the space pdf_page_runs gives the page's text.
+ * 0, or UX_E_NOMEM. */
+int  pdf_page_annots(pdf *p, pdf_obj *page, const pdf_pagebox *box, size_t pageno, pdf_annots *out);
+void pdf_annots_free(pdf_annots *a);
+/* A PDF text string (PDFDocEncoding, UTF-16BE or UTF-8 with a BOM) as UTF-8. */
+void pdf_text_string(const pdf_obj *s, ux_buf *out);
+
 /* Interpret a page's content streams (and form XObjects) into runs:
  * one run per glyph or per space-free fragment. */
 int pdf_page_runs(pdf *p, pdf_obj *page, pdf_obj *resources, const pdf_pagebox *box,

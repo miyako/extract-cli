@@ -382,6 +382,11 @@ static int build_explicit(ux_tree *t, const ux_block *b, long base, int nest)
         if (content) t->nodes[parent].has_content_group = 1;
         t->nodes[id].section = b;
         t->nodes[id].inline_group = b->level == UX_GROUP_INLINE;
+        if (b->level == UX_GROUP_FIELD_REGION || b->level == UX_GROUP_FIELD_ITEM) { /* arrays of their own */
+            t->n_groups--;
+            t->nodes[id].field = b->level == UX_GROUP_FIELD_REGION ? 1 : 2;
+            t->nodes[id].idx = t->nodes[id].field == 1 ? t->n_fregions++ : t->n_fitems++;
+        }
         if (b->layer) t->nodes[id].layer = b->layer;
         return map_put(t, b, id);
     }
@@ -441,7 +446,8 @@ static int build_chain(ux_tree *t, const ux_block *first, long base, int nest)
 
     for (b = first; b; b = b->next) {
         long id;
-        if (t->explicit_tree) {
+        if (t->explicit_tree || b->kind == UX_GROUP || b->parent) { /* placed as named (form fields) */
+            if (!t->explicit_tree) depth = -1;
             if (build_explicit(t, b, base, nest)) return -1;
             continue;
         }
@@ -541,7 +547,8 @@ void ux_tree_free(ux_tree *t)
 void ux_tree_ref(const ux_tree *t, size_t node, char *buf, size_t cap)
 {
     const ux_node *nd = &t->nodes[node];
-    const char *arr = nd->kind == N_TEXT ? "texts" : nd->kind == N_TABLE ? "tables" : nd->kind == N_PICTURE ? "pictures" : "groups";
+    const char *arr = nd->kind == N_TEXT ? "texts" : nd->kind == N_TABLE ? "tables" : nd->kind == N_PICTURE ? "pictures"
+                    : nd->field == 1 ? "field_regions" : nd->field == 2 ? "field_items" : "groups";
     snprintf(buf, cap, "#/%s/%zu", arr, nd->idx);
 }
 
@@ -555,6 +562,8 @@ const char *ux_tree_label(const ux_node *nd)
             case UX_GROUP_COMMENT: return "comment_section";
             case UX_GROUP_PICTURE: return "picture_area";
             case UX_GROUP_OTHER: return "unspecified";
+            case UX_GROUP_FIELD_REGION: return "field_region";
+            case UX_GROUP_FIELD_ITEM: return "field_item";
             default: return "section";
             }
         if (nd->section)
@@ -573,7 +582,8 @@ const char *ux_tree_label(const ux_node *nd)
     case UX_FORMULA: return "formula";
     case UX_PARAGRAPH:
         return nd->b->level == 1 ? "paragraph" : nd->b->level == 2 ? "checkbox_unselected"
-             : nd->b->level == 3 ? "checkbox_selected" : nd->b->level == 4 ? "footnote" : "text";
+             : nd->b->level == 3 ? "checkbox_selected" : nd->b->level == 4 ? "footnote"
+             : nd->b->level == 6 ? "field_key" : nd->b->level == 7 ? "field_value" : "text";
     default: return "text";
     }
 }

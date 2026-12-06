@@ -123,6 +123,9 @@ static void write_node(ux_buf *o, const ux_tree *t, size_t id)
         return;
     }
     if (nd->kind == N_GROUP && (nd->rich_cell || (nd->section && !ux_node_is_list(nd)))) {
+        if (nd->field) /* docling-core's HTML has no form fields */
+            ux_buf_puts(o, nd->field == 1 ? "<!-- Unhandled item type: FieldRegionItem -->\n"
+                                          : "<!-- Unhandled item type: FieldItem -->\n");
         write_children(o, t, nd);
         return;
     }

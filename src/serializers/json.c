@@ -176,8 +176,36 @@ static void write_text(ux_jw *w, const ux_tree *t, size_t id)
         else ux_jw_cstr(w, marker);
     } else if (b->kind == UX_CODE) {
         write_code_fields(w, &b->lang);
+    } else if (b->kind == UX_PARAGRAPH && b->level == 7 && b->ordered) {
+        ux_jw_key(w, "kind");
+        ux_jw_cstr(w, "fillable");
     }
     ux_jw_obj_end(w);
+}
+
+/* docling's field_regions and field_items (written only when there are any) */
+static int write_fields(ux_jw *w, const ux_tree *t, int field, size_t count)
+{
+    size_t j, i, *ord;
+    if (!count) return 0;
+    ord = (size_t *)malloc(count * sizeof *ord);
+    if (!ord) return -1;
+    for (i = 0; i < t->n; i++)
+        if (t->nodes[i].kind == N_GROUP && t->nodes[i].field == field && t->nodes[i].idx < count) ord[t->nodes[i].idx] = i;
+    ux_jw_key(w, field == 1 ? "field_regions" : "field_items");
+    ux_jw_arr(w);
+    for (j = 0; j < count; j++) {
+        i = ord[j];
+        ux_jw_obj(w);
+        write_common(w, t, i);
+        ux_jw_key(w, "label");
+        ux_jw_cstr(w, field == 1 ? "field_region" : "field_item");
+        write_prov(w, t->nodes[i].section, 0);
+        ux_jw_obj_end(w);
+    }
+    ux_jw_arr_end(w);
+    free(ord);
+    return 0;
 }
 
 /* A slot of the table. A merged rich cell is one cell spanning its slots:
@@ -408,7 +436,9 @@ int ux_ser_json(const ux_doc *d, const ux_ser_opts *o, ux_buf *out)
             return UX_E_NOMEM;
         }
         for (i = 0; i < t.n; i++) {
-            int kk = t.nodes[i].kind == N_GROUP ? 0 : t.nodes[i].kind == N_TEXT ? 1 : t.nodes[i].kind == N_PICTURE ? 2 : 3;
+            int kk;
+            if (t.nodes[i].field) continue; /* arrays of their own */
+            kk = t.nodes[i].kind == N_GROUP ? 0 : t.nodes[i].kind == N_TEXT ? 1 : t.nodes[i].kind == N_PICTURE ? 2 : 3;
             size_t lim = kk == 0 ? t.n_groups : kk == 1 ? t.n_texts : kk == 2 ? t.n_pictures : t.n_tables;
             if (t.nodes[i].idx < lim) ord[kk][t.nodes[i].idx] = i;
             cnt[kk]++;
@@ -465,6 +495,7 @@ int ux_ser_json(const ux_doc *d, const ux_ser_opts *o, ux_buf *out)
     ux_jw_key(&w, "form_items");
     ux_jw_arr(&w);
     ux_jw_arr_end(&w);
+    if (write_fields(&w, &t, 1, t.n_fregions) || write_fields(&w, &t, 2, t.n_fitems)) out->oom = 1;
     ux_jw_key(&w, "pages");
     ux_jw_obj(&w);
     for (i = 1; i <= d->n_pages; i++) {

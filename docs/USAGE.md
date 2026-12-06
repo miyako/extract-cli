@@ -166,12 +166,20 @@ The PDF reader is built in (no PDFium or other library):
   newspaper columns and the body text of a neighbouring page column stay
   text. Text drawn inside a figure is never a table; a bold first row is
   the header.
+- **Form fields** (AcroForm widgets): text, choice, checkbox and radio
+  fields with their values become docling's `field_region`/`field_item`
+  groups. The key is the text beside the widget (left of a checkbox,
+  else left of or above a text field), the value is the field value
+  (`kind: fillable`), and a checkbox gets a `checkbox_selected` or
+  `checkbox_unselected` item. Push buttons, signatures and hidden
+  fields are skipped.
+- **Links**: URI link annotations link the paragraph they cover.
 - **JSON** carries `prov` (page and bottom-left bounding box) for every
   item and the page sizes.
 
 Not done: OCR of scanned pages (a document without a text layer converts
 with a warning and no text), two-column tables drawn without rules,
-row spans, form field values, annotations.
+row spans, annotations other than links and form fields.
 
 ## Output formats
 
@@ -255,7 +263,7 @@ compatibility and another spec's choice conflicted, docling won:
   text in visual order), heading detection relies on font size, weight and section
   numbers, and figure text is only removed for images and small-text
   form XObjects (vector drawings keep their labels).
-  `test/docling_compare.py ... pdf` scores the difference (mean 86 of 100
+  `test/docling_compare.py ... pdf` scores the difference (mean 88 of 100
   on docling's own test PDFs).
 - docx: pictures are placeholders without image data. Equations are
   converted to LaTeX as docling does; in HTML they are written as
