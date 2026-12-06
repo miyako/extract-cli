@@ -18,6 +18,7 @@
 
 #include "common.h"
 #include "office.h"
+#include "omml.h"
 #include "ooxml_pkg.h"
 #include "xdom.h"
 #include "extract/utf.h"
@@ -2449,6 +2450,244 @@ static int caption_marker(dx_ctx *c, long numid, long ilvl, const char *label, u
 static int walk(dx_ctx *c, int el, dnl *refs);
 
 /* _handle_text_elements */
+/* -------------------------------------------------------------- equations */
+
+/* "oMath" in tag and "oMathPara" not in tag */
+static int omath_tag(const dx_dom *dm, int k)
+{
+    const char *s = dm->x.n[k].name;
+    size_t n = dm->x.n[k].nl, i;
+    int om = 0;
+    for (i = 0; i + 5 <= n; i++)
+        if (!memcmp(s + i, "oMath", 5)) {
+            if (i + 9 <= n && !memcmp(s + i, "oMathPara", 9)) return 0;
+            om = 1;
+        }
+    return om;
+}
+
+/* r is in _get_hidden_run_elements(el): hidden under the style chain of a
+ * w:p around it (el included) */
+static int eq_hidden_run(dx_ctx *c, int el, int r)
+{
+    int a;
+    ux_buf v;
+    ux_buf_init(&v);
+    for (a = c->x->x.n[r].parent; a > 0; a = c->x->x.n[a].parent) {
+        if (is_el(c->x, a, NS_W, "p")) {
+            int chain[MAX_STYLE_DEPTH], n = style_chain(c, para_style(c, a, &v), chain);
+            if (hidden_run(c, r, chain, n)) { ux_buf_free(&v); return 1; }
+        }
+        if (a == el) break;
+    }
+    ux_buf_free(&v);
+    return 0;
+}
+
+typedef struct {
+    ux_buf  out;    /* the text with the equations as <eq>...</eq> */
+    ux_buf  texts;  /* only_texts, joined */
+    size_t *eq;     /* each equation: offset and length in eqs */
+    size_t  neq, ceq;
+    ux_buf  eqs;    /* the equations, with their bookends */
+} dx_eqs;
+
+static void eqs_free(dx_eqs *q)
+{
+    ux_buf_free(&q->out);
+    ux_buf_free(&q->texts);
+    ux_buf_free(&q->eqs);
+    free(q->eq);
+    memset(q, 0, sizeof *q);
+}
+
+static void eq_run(dx_ctx *c, int el, int r, int hide, dx_eqs *q)
+{
+    size_t m;
+    if (hide && eq_hidden_run(c, el, r)) return;
+    m = q->texts.n;
+    run_text(c, r, &q->texts);
+    ux_buf_put(&q->out, q->texts.p ? q->texts.p + m : "", q->texts.n - m);
+}
+
+static void eq_math(dx_ctx *c, int k, dx_eqs *q)
+{
+    ux_buf l;
+    size_t a, n;
+    ux_buf_init(&l);
+    ux_omml_latex(&c->x->x, c->x->ns, NS_M, k, &l);
+    py_strip(l.p ? l.p : "", l.n, &a, &n, 1, 1);
+    if (n) {
+        if (q->neq == q->ceq) {
+            size_t nc = q->ceq ? q->ceq * 2 : 8, *nv = (size_t *)realloc(q->eq, nc * 2 * sizeof *nv);
+            if (!nv) { c->oom = 1; ux_buf_free(&l); return; }
+            q->eq = nv;
+            q->ceq = nc;
+        }
+        q->eq[2 * q->neq] = q->eqs.n;
+        ux_buf_puts(&q->eqs, "<eq>");
+        ux_buf_put(&q->eqs, l.p + a, n);
+        ux_buf_puts(&q->eqs, "</eq>");
+        q->eq[2 * q->neq + 1] = q->eqs.n - q->eq[2 * q->neq];
+        ux_buf_put(&q->out, q->eqs.p + q->eq[2 * q->neq], q->eq[2 * q->neq + 1]);
+        q->neq++;
+    }
+    ux_buf_free(&l);
+}
+
+/* the text without any whitespace (re.sub(r"\s+", "", s)) */
+static void squeeze(const char *s, size_t n, ux_buf *o)
+{
+    size_t i = 0;
+    while (i < n) {
+        uint32_t cp;
+        size_t l = ux_utf8_next((const uint8_t *)s + i, n - i, &cp);
+        if (!l) { ux_buf_putc(o, s[i++]); continue; }
+        if (!py_space(cp)) ux_buf_put(o, s + i, l);
+        i += l;
+    }
+}
+
+/* _handle_equations_in_text: 1 when el has equations (q->out is the new
+ * text, q->eq the equations), 0 when the text stays as it is */
+static int equations_in(dx_ctx *c, int el, const char *text, size_t tn, dx_eqs *q)
+{
+    int k, direct = 0, hide;
+    memset(q, 0, sizeof *q);
+    if (desc_el(c->x, el, NS_M, "oMath") < 0 && !omath_tag(c->x, el)) {
+        int any = 0; /* any namespace: look for the tag by name */
+        for (k = xd_walk(&c->x->x, el, el); k >= 0 && !any; k = xd_walk(&c->x->x, el, k)) any = omath_tag(c->x, k);
+        if (!any) return 0;
+    }
+    hide = c->uses_hidden && desc_el(c->x, el, NS_M, "oMath") >= 0;
+    for (k = c->x->x.n[el].child; k >= 0; k = c->x->x.n[k].next)
+        if (omath_tag(c->x, k)) direct = 1;
+    if (direct) {
+        for (k = c->x->x.n[el].child; k >= 0; k = c->x->x.n[k].next) {
+            int r;
+            if (omath_tag(c->x, k)) { eq_math(c, k, q); continue; }
+            if (is_el(c->x, k, NS_W, "r")) eq_run(c, el, k, hide, q);
+            for (r = xd_walk(&c->x->x, k, k); r >= 0; r = xd_walk(&c->x->x, k, r))
+                if (is_el(c->x, r, NS_W, "r")) eq_run(c, el, r, hide, q);
+        }
+    } else {
+        for (k = el; k >= 0; k = xd_walk(&c->x->x, el, k)) {
+            if (is_el(c->x, k, NS_W, "r")) eq_run(c, el, k, hide, q);
+            else if (omath_tag(c->x, k)) eq_math(c, k, q);
+        }
+    }
+    if (!q->neq) { eqs_free(q); return 0; }
+    {
+        ux_buf a, b;
+        int same;
+        ux_buf_init(&a);
+        ux_buf_init(&b);
+        squeeze(q->texts.p ? q->texts.p : "", q->texts.n, &a);
+        squeeze(text, tn, &b);
+        same = a.n == b.n && (!a.n || !memcmp(a.p, b.p, a.n));
+        ux_buf_free(&a);
+        ux_buf_free(&b);
+        if (!same) { eqs_free(q); return 0; }
+    }
+    return 1;
+}
+
+/* s with every "<eq>" and "</eq>" replaced */
+static void untag(const char *s, size_t n, const char *open, const char *close, ux_buf *o)
+{
+    size_t i;
+    for (i = 0; i < n;) {
+        if (i + 4 <= n && !memcmp(s + i, "<eq>", 4)) { ux_buf_puts(o, open); i += 4; }
+        else if (i + 5 <= n && !memcmp(s + i, "</eq>", 5)) { ux_buf_puts(o, close); i += 5; }
+        else ux_buf_putc(o, s[i++]);
+    }
+}
+
+static const char *find_sub(const char *s, size_t n, const char *nd, size_t l)
+{
+    size_t i;
+    if (!l) return s;
+    for (i = 0; i + l <= n; i++)
+        if (!memcmp(s + i, nd, l)) return s + i;
+    return NULL;
+}
+
+/* _add_inline_equations_to_parent */
+static void inline_equations(dx_ctx *c, dn *parent, const char *text, size_t tn, const dx_eqs *q, dnl *refs)
+{
+    struct { int formula; const char *s; size_t n; ux_buf own; } *runs;
+    size_t nr = 0, k, rest_n = tn;
+    const char *rest = text;
+    runs = calloc(2 * q->neq + 1, sizeof *runs);
+    if (!runs) { c->oom = 1; return; }
+    for (k = 0; k < q->neq; k++) {
+        const char *eq = q->eqs.p + q->eq[2 * k];
+        size_t el = q->eq[2 * k + 1], a, l;
+        const char *hit;
+        if (!rest_n) break;
+        py_strip(eq, el, &a, &l, 1, 1);
+        hit = find_sub(rest, rest_n, eq + a, l);
+        if (hit && hit > rest) { runs[nr].s = rest; runs[nr++].n = (size_t)(hit - rest); }
+        if (!hit) { runs[nr].s = rest; runs[nr++].n = rest_n; rest_n = 0; }
+        else { rest_n -= (size_t)(hit - rest) + l; rest = hit + l; }
+        runs[nr].formula = 1;
+        ux_buf_init(&runs[nr].own);
+        untag(eq, el, "", "", &runs[nr].own);
+        runs[nr].s = runs[nr].own.p ? runs[nr].own.p : "";
+        runs[nr].n = runs[nr].own.n;
+        nr++;
+    }
+    if (rest_n) { runs[nr].s = rest; runs[nr++].n = rest_n; }
+    if (nr && !runs[0].formula) {
+        size_t a, l;
+        py_strip(runs[0].s, runs[0].n, &a, &l, 1, 0);
+        runs[0].s += a;
+        runs[0].n = l;
+    }
+    if (nr && !runs[nr - 1].formula) {
+        size_t a, l;
+        py_strip(runs[nr - 1].s, runs[nr - 1].n, &a, &l, 0, 1);
+        runs[nr - 1].n = l;
+    }
+    for (k = 0; k < nr; k++) {
+        dn *it;
+        if (!runs[k].formula && !runs[k].n) continue;
+        it = add_text(c, runs[k].formula ? UX_FORMULA : UX_PARAGRAPH, 0, runs[k].formula ? DN_FORMULA : DN_TEXT, parent,
+                      runs[k].s, runs[k].n, 0, NULL, c->layer);
+        if (it && refs && dnl_add(refs, it)) c->oom = 1;
+    }
+    for (k = 0; k < nr; k++)
+        if (runs[k].formula) ux_buf_free(&runs[k].own);
+    free(runs);
+}
+
+/* _add_list_item_with_equations */
+static void list_item_equations(dx_ctx *c, long numid, long ilvl, long indent, const char *text, size_t tn, const dx_eqs *q,
+                                int numbered, dnl *refs)
+{
+    long use = manage_list(c, numid, ilvl, indent, refs);
+    ux_buf m;
+    dn *g = slot(c, use), *it, *ig;
+    ux_buf_init(&m);
+    if (numbered) {
+        list_counter(c, numid, ilvl);
+        enum_marker(c, numid, ilvl, &m);
+    }
+    if (!is_list(g)) {
+        ux_doc_warn(c->d, UX_E_FMT, 0, "docx: a list item outside a list group is left out");
+        ux_buf_free(&m);
+        return;
+    }
+    it = add_text(c, UX_LIST_ITEM, 0, DN_LISTITEM, g, "", 0, 0, NULL, c->layer);
+    if (it) {
+        it->b->marker = ux_doc_str(c->d, m.p ? m.p : "", m.n);
+        it->b->ordered = numbered;
+        ig = add_group(c, UX_GROUP_INLINE, "group", it, c->layer);
+        if (ig) inline_equations(c, ig, text, tn, q, NULL);
+    }
+    ux_buf_free(&m);
+}
+
 static void handle_text(dx_ctx *c, int p, int skip_empty, dnl *refs)
 {
     int sty, chain[MAX_STYLE_DEPTH], nchain, checkbox;
@@ -2459,6 +2698,10 @@ static void handle_text(dx_ctx *c, int p, int skip_empty, dnl *refs)
     size_t tn, a, l;
     const char *text;
     dnl mine = {0};
+    dx_eqs q;
+    int has_eq = 0;
+    const char *ptext;
+    size_t ptn;
     if (c->oom) return;
     ux_buf_init(&v);
     sty = para_style(c, p, &v);
@@ -2475,7 +2718,15 @@ static void handle_text(dx_ctx *c, int p, int skip_empty, dnl *refs)
     content_init(&ct);
     content_init(&el);
     if (para_content(c, p, 1, chain, nchain, &ct) || para_elements(&ct, &el)) { c->oom = 1; goto out; }
-    text = ct_text(&ct, &tn);
+    ptext = ct_text(&ct, &ptn);
+    has_eq = equations_in(c, p, ptext, ptn, &q);
+    if (has_eq) {
+        text = q.out.p ? q.out.p : "";
+        tn = q.out.n;
+    } else {
+        text = ptext;
+        tn = ptn;
+    }
     py_strip(text, tn, &a, &l, 1, 1);
     checkbox = checkbox_label(c, p);
     {
@@ -2513,7 +2764,11 @@ static void handle_text(dx_ctx *c, int p, int skip_empty, dnl *refs)
     }
     if (numid != NONE && ilvl != NONE && strcmp(label, "Title") && strcmp(label, "Heading") && strcmp(label, "Code")) {
         int chainn[MAX_STYLE_DEPTH], nn = style_chain(c, sty, chainn);
-        list_item(c, numid, ilvl, left_indent(c, p, numid, ilvl, chainn, nn), &el, visible_numbering(c, numid, ilvl), refs);
+        if (has_eq)
+            list_item_equations(c, numid, ilvl, left_indent(c, p, numid, ilvl, chainn, nn), text + a, l, &q,
+                                visible_numbering(c, numid, ilvl), refs);
+        else
+            list_item(c, numid, ilvl, left_indent(c, p, numid, ilvl, chainn, nn), &el, visible_numbering(c, numid, ilvl), refs);
         update_history(c, numid, ilvl);
         goto out;
     } else if (c->ls.prev_numid != NONE && strcmp(label, "Title") && strcmp(label, "Heading") &&
@@ -2553,6 +2808,35 @@ static void handle_text(dx_ctx *c, int p, int skip_empty, dnl *refs)
         c->ls.level_at_new_list = NONE;
         numid_ilvl(c, p, sty, &hn, &hl);
         add_heading(c, plevel, text + a, l, hn != NONE && visible_numbering(c, hn, hl != NONE ? hl : 0), numid, ilvl, &mine);
+    } else if (has_eq) {
+        dn *parent = slot(c, get_level(c) - 1);
+        if (py_blank(ptext, ptn) && l) { /* standalone equations */
+            if (q.neq > 1) {
+                size_t k;
+                for (k = 0; k < q.neq; k++) {
+                    size_t ea = q.eq[2 * k] + 4, en = q.eq[2 * k + 1] - 9, sa, sl;
+                    dn *f;
+                    py_strip(q.eqs.p + ea, en, &sa, &sl, 1, 1);
+                    if (!sl) continue;
+                    f = add_text(c, UX_FORMULA, 0, DN_FORMULA, parent, q.eqs.p + ea + sa, sl, 0, NULL, c->layer);
+                    if (f && dnl_add(&mine, f)) c->oom = 1;
+                }
+            } else {
+                ux_buf t;
+                dn *f;
+                ux_buf_init(&t);
+                untag(text + a, l, "", "", &t);
+                f = add_text(c, UX_FORMULA, 0, DN_FORMULA, parent, t.p ? t.p : "", t.n, 0, NULL, c->layer);
+                if (f && dnl_add(&mine, f)) c->oom = 1;
+                ux_buf_free(&t);
+            }
+        } else {
+            dn *ig = add_group(c, UX_GROUP_INLINE, "group", parent, c->layer);
+            if (ig) {
+                if (dnl_add(&mine, ig)) c->oom = 1;
+                inline_equations(c, ig, text + a, l, &q, &mine);
+            }
+        }
     } else if (!strcmp(label, "Code") && !checkbox) {
         dn *parent = slot(c, get_level(c) - 1), *last = dn_last(container(c, parent)), *target;
         size_t cs, cl;
@@ -2597,6 +2881,7 @@ static void handle_text(dx_ctx *c, int p, int skip_empty, dnl *refs)
     record_comments(c, p, &mine);
     if (dnl_cat(refs, &mine)) c->oom = 1;
 out:
+    if (has_eq) eqs_free(&q);
     free(mine.v);
     content_free(&ct);
     content_free(&el);
@@ -2736,6 +3021,14 @@ static void cell_text(dx_ctx *c, int tc, ux_buf *o)
         content_free(&ct);
     }
     ux_buf_free(&v);
+    { /* equations in the cell: $...$ */
+        dx_eqs q;
+        if (equations_in(c, tc, o->p ? o->p : "", o->n, &q)) {
+            ux_buf_reset(o);
+            untag(q.out.p ? q.out.p : "", q.out.n, "$", "$", o);
+            eqs_free(&q);
+        }
+    }
 }
 
 /* does b hang (through its parents) from g */

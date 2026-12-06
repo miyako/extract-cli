@@ -208,6 +208,14 @@ static void put_piece(const w_ctx *c, const char *s, size_t n, unsigned fmt, con
 static void put_text_of(const w_ctx *c, const ux_node *r, ux_str txt, int mode)
 {
     ux_str h = ux_node_href(r);
+    if (r->kind == N_TEXT && r->b->kind == UX_FORMULA && !c->text_mode) { /* inline: $...$, as it is */
+        if (txt.n) {
+            ux_buf_putc(c->out, '$');
+            ux_buf_put(c->out, txt.p, txt.n);
+            ux_buf_putc(c->out, '$');
+        }
+        return;
+    }
     if (r->kind == N_TEXT && !r->span && r->b->kind == UX_PARAGRAPH && (r->b->level == 2 || r->b->level == 3)) {
         ux_buf t;
         int space = txt.n && (txt.p[0] == ' ' || txt.p[0] == '\t' || txt.p[0] == '\n' || txt.p[0] == '\r');
@@ -598,6 +606,13 @@ static void write_node(w_ctx *c, const ux_tree *t, size_t id, int indent, int fi
             ux_buf_putc(c->out, ' ');
         }
         put_item_text(c, t, nd, 1);
+        break;
+    case UX_FORMULA: /* docling: $$...$$, nothing when empty */
+        if (!b->text.n) break;
+        sep_block(c);
+        if (!c->text_mode) ux_buf_puts(c->out, "$$");
+        ux_buf_put(c->out, b->text.p, b->text.n);
+        if (!c->text_mode) ux_buf_puts(c->out, "$$");
         break;
     case UX_CODE:
         if (c->text_mode && !b->text.n) break; /* docling: an empty code item adds nothing */

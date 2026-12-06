@@ -68,6 +68,14 @@ static void put_text(ux_buf *o, const ux_tree *t, const ux_node *nd)
         size_t k;
         for (k = 0; k < g->n_children; k++) {
             const ux_node *r = &t->nodes[g->children[k]];
+            if (r->kind == N_TEXT && r->b->kind == UX_FORMULA) { /* docling without MathML */
+                ux_str f = ux_node_text(r);
+                ux_buf_puts(o, f.n ? "<code>" : "<span class=\"formula-not-decoded\">");
+                if (f.n) esc(o, f.p, f.n);
+                else ux_buf_puts(o, "Formula not decoded");
+                ux_buf_puts(o, f.n ? "</code>" : "</span>");
+                continue;
+            }
             put_run(o, ux_node_text(r), ux_node_fmt(r), ux_node_href(r));
         }
     } else {
@@ -202,6 +210,15 @@ static void write_node(ux_buf *o, const ux_tree *t, size_t id)
         ux_buf_puts(o, "<pre><code>");
         esc(o, b->text.p, b->text.n);
         ux_buf_puts(o, "</code></pre>\n");
+        break;
+    case UX_FORMULA: /* docling without MathML */
+        if (b->text.n) {
+            ux_buf_puts(o, "<pre>");
+            esc(o, b->text.p, b->text.n);
+            ux_buf_puts(o, "</pre>\n");
+        } else {
+            ux_buf_puts(o, "<div class=\"formula-not-decoded\">Formula not decoded</div>\n");
+        }
         break;
     case UX_QUOTE:
         ux_buf_puts(o, "<blockquote>");
