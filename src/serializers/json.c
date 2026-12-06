@@ -85,11 +85,20 @@ static void write_prov(ux_jw *w, const ux_block *b, size_t textlen)
         ux_jw_arr(w);
         ux_jw_uint(w, 0);
         /* sheets: only a chart caption has a charspan */
-        ux_jw_uint(w, b->prov.topleft && b->kind != UX_PICTURE ? 0 : textlen);
+        ux_jw_uint(w, b->prov.topleft == 1 && b->kind != UX_PICTURE ? 0 : textlen);
         ux_jw_arr_end(w);
         ux_jw_obj_end(w);
     }
     ux_jw_arr_end(w);
+}
+
+/* docling's comments of an item: the comment texts about it */
+static void write_comment_refs(ux_jw *w, const ux_tree *t, size_t id)
+{
+    const ux_node *nd = &t->nodes[id];
+    if (!nd->n_comments) return;
+    ux_jw_key(w, "comments");
+    write_ref_list(w, t, nd->comments, nd->n_comments);
 }
 
 static void write_formatting(ux_jw *w, unsigned fmt, ux_str href)
@@ -143,6 +152,7 @@ static void write_text(ux_jw *w, const ux_tree *t, size_t id)
     } else {
         write_prov(w, b, ux_utf8_count(text.p, text.n));
     }
+    write_comment_refs(w, t, id);
     ux_jw_key(w, "orig");
     ux_jw_str(w, text.p, text.n);
     ux_jw_key(w, "text");
@@ -160,7 +170,8 @@ static void write_text(ux_jw *w, const ux_tree *t, size_t id)
         ux_jw_key(w, "enumerated");
         ux_jw_bool(w, b->ordered);
         ux_jw_key(w, "marker");
-        ux_jw_cstr(w, marker);
+        if (b->marker.p) ux_jw_str(w, b->marker.p, b->marker.n);
+        else ux_jw_cstr(w, marker);
     } else if (b->kind == UX_CODE) {
         write_code_fields(w, &b->lang);
     }
@@ -173,17 +184,17 @@ static void write_text(ux_jw *w, const ux_tree *t, size_t id)
 static void write_cell(ux_jw *w, const ux_tree *t, size_t id, size_t r, size_t c, int in_grid)
 {
     const ux_block *b = t->nodes[id].b;
-    const ux_str *s = &b->cells[r * b->cols + c];
+    const ux_str *s;
     long g = ux_tree_cell_group(t, id, r, c);
-    size_t rs = 1, cs = 1;
-    if (g >= 0) {
-        const ux_node *gn = &t->nodes[g];
-        if (!in_grid && (gn->cell_r != r || gn->cell_c != c)) return;
-        r = gn->cell_r;
-        c = gn->cell_c;
-        rs = gn->cell_rs;
-        cs = gn->cell_cs;
-    }
+    size_t r0, c0, rs, cs;
+    int empty_slot;
+    if (!ux_table_cell(t, id, r, c, &r0, &c0, &rs, &cs) && !in_grid) return;
+    r = r0;
+    c = c0;
+    s = &b->cells[r * b->cols + c];
+    /* docling-core's grid fills a slot without a cell with an empty one */
+    empty_slot = b->sparse && g < 0 && !s->n;
+    if (empty_slot && !in_grid) return;
     ux_jw_obj(w);
     ux_jw_key(w, "row_span"); ux_jw_uint(w, rs);
     ux_jw_key(w, "col_span"); ux_jw_uint(w, cs);
@@ -192,10 +203,10 @@ static void write_cell(ux_jw *w, const ux_tree *t, size_t id, size_t r, size_t c
     ux_jw_key(w, "start_col_offset_idx"); ux_jw_uint(w, c);
     ux_jw_key(w, "end_col_offset_idx"); ux_jw_uint(w, c + cs);
     ux_jw_key(w, "text"); ux_jw_str(w, s->p, s->n);
-    ux_jw_key(w, "column_header"); ux_jw_bool(w, r < b->header_rows);
-    ux_jw_key(w, "row_header"); ux_jw_bool(w, r >= b->header_rows && c < b->header_cols);
+    ux_jw_key(w, "column_header"); ux_jw_bool(w, !empty_slot && r < b->header_rows);
+    ux_jw_key(w, "row_header"); ux_jw_bool(w, !empty_slot && r >= b->header_rows && c < b->header_cols);
     ux_jw_key(w, "row_section"); ux_jw_bool(w, 0);
-    if (g >= 0) { /* docling's RichTableCell: the cell's items are in a group */
+    if (g >= 0 && !in_grid) { /* docling's RichTableCell: the cell's items are in a group (the grid keeps a plain cell) */
         char ref[48];
         ux_jw_key(w, "fillable"); ux_jw_bool(w, 0);
         ux_tree_ref(t, (size_t)g, ref, sizeof ref);
@@ -215,6 +226,7 @@ static void write_table(ux_jw *w, const ux_tree *t, size_t id)
     ux_jw_key(w, "label");
     ux_jw_cstr(w, "table");
     write_prov(w, b, 0);
+    write_comment_refs(w, t, id);
     ux_jw_key(w, "captions");
     ux_jw_arr(w);
     if (t->nodes[id].cap_node) {
@@ -248,6 +260,8 @@ static void write_table_data(ux_jw *w, const ux_tree *t, size_t id)
     ux_jw_uint(w, b->rows);
     ux_jw_key(w, "num_cols");
     ux_jw_uint(w, b->cols);
+    ux_jw_key(w, "orientation");
+    ux_jw_cstr(w, "rot_0");
     ux_jw_key(w, "grid");
     ux_jw_arr(w);
     for (r = 0; r < b->rows; r++) {
@@ -320,6 +334,7 @@ static void write_picture(ux_jw *w, const ux_tree *t, size_t id)
     ux_jw_key(w, "label");
     ux_jw_cstr(w, "picture");
     write_prov(w, b, 0);
+    write_comment_refs(w, t, id);
     for (k = 0; k < 3; k++) {
         ux_jw_key(w, empty[k]);
         ux_jw_arr(w);

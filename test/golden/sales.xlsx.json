@@ -256,6 +256,7 @@
         ],
         "num_rows": 3,
         "num_cols": 4,
+        "orientation": "rot_0",
         "grid": [
           [
             {
@@ -454,6 +455,7 @@
         ],
         "num_rows": 1,
         "num_cols": 1,
+        "orientation": "rot_0",
         "grid": [
           [
             {
@@ -503,22 +505,10 @@
         "table_cells": [
           {
             "row_span": 1,
-            "col_span": 1,
+            "col_span": 2,
             "start_row_offset_idx": 0,
             "end_row_offset_idx": 1,
             "start_col_offset_idx": 0,
-            "end_col_offset_idx": 1,
-            "text": "merged",
-            "column_header": true,
-            "row_header": false,
-            "row_section": false
-          },
-          {
-            "row_span": 1,
-            "col_span": 1,
-            "start_row_offset_idx": 0,
-            "end_row_offset_idx": 1,
-            "start_col_offset_idx": 1,
             "end_col_offset_idx": 2,
             "text": "merged",
             "column_header": true,
@@ -540,15 +530,16 @@
         ],
         "num_rows": 1,
         "num_cols": 3,
+        "orientation": "rot_0",
         "grid": [
           [
             {
               "row_span": 1,
-              "col_span": 1,
+              "col_span": 2,
               "start_row_offset_idx": 0,
               "end_row_offset_idx": 1,
               "start_col_offset_idx": 0,
-              "end_col_offset_idx": 1,
+              "end_col_offset_idx": 2,
               "text": "merged",
               "column_header": true,
               "row_header": false,
@@ -556,10 +547,10 @@
             },
             {
               "row_span": 1,
-              "col_span": 1,
+              "col_span": 2,
               "start_row_offset_idx": 0,
               "end_row_offset_idx": 1,
-              "start_col_offset_idx": 1,
+              "start_col_offset_idx": 0,
               "end_col_offset_idx": 2,
               "text": "merged",
               "column_header": true,
@@ -638,6 +629,7 @@
         ],
         "num_rows": 1,
         "num_cols": 2,
+        "orientation": "rot_0",
         "grid": [
           [
             {

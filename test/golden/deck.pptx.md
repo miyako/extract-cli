@@ -2,13 +2,13 @@
 
 A subtitle
 
-## Agenda
+# Agenda
 
 - Point one
     - Sub point
 - Point two
 
-## Numbers
+# Numbers
 
 | Key   |   Value |
 |-------|---------|

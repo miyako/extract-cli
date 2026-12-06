@@ -926,6 +926,7 @@
         ],
         "num_rows": 3,
         "num_cols": 2,
+        "orientation": "rot_0",
         "grid": [
           [
             {
@@ -976,11 +977,7 @@
               "text": "bold and plain",
               "column_header": false,
               "row_header": false,
-              "row_section": false,
-              "fillable": false,
-              "ref": {
-                "$ref": "#/groups/5"
-              }
+              "row_section": false
             }
           ],
           [
@@ -994,11 +991,7 @@
               "text": "First paragraph\nSecond paragraph",
               "column_header": false,
               "row_header": false,
-              "row_section": false,
-              "fillable": false,
-              "ref": {
-                "$ref": "#/groups/7"
-              }
+              "row_section": false
             },
             {
               "row_span": 1,
@@ -1010,11 +1003,7 @@
               "text": "Items:\none\ntwo n1 n2\n",
               "column_header": false,
               "row_header": false,
-              "row_section": false,
-              "fillable": false,
-              "ref": {
-                "$ref": "#/groups/8"
-              }
+              "row_section": false
             }
           ]
         ]
@@ -1061,6 +1050,7 @@
         ],
         "num_rows": 1,
         "num_cols": 2,
+        "orientation": "rot_0",
         "grid": [
           [
             {

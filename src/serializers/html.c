@@ -120,7 +120,12 @@ static void write_node(ux_buf *o, const ux_tree *t, size_t id)
             for (c = 0; c < b->cols; c++) {
                 const ux_str *s = &b->cells[r * b->cols + c];
                 long g = ux_tree_cell_group(t, id, r, c);
-                ux_buf_printf(o, "<%s>", cell);
+                size_t r0, c0, rs, cs;
+                if (!ux_table_cell(t, id, r, c, &r0, &c0, &rs, &cs)) continue; /* covered by a merged cell */
+                ux_buf_printf(o, "<%s", cell);
+                if (rs > 1) ux_buf_printf(o, " rowspan=\"%zu\"", rs);
+                if (cs > 1) ux_buf_printf(o, " colspan=\"%zu\"", cs);
+                ux_buf_putc(o, '>');
                 if (g >= 0) write_node(o, t, (size_t)g); /* a rich cell: its items */
                 else esc(o, s->p, s->n);
                 ux_buf_printf(o, "</%s>", cell);

@@ -366,6 +366,7 @@
         ],
         "num_rows": 3,
         "num_cols": 2,
+        "orientation": "rot_0",
         "grid": [
           [
             {
@@ -416,11 +417,7 @@
               "text": "2 3",
               "column_header": false,
               "row_header": false,
-              "row_section": false,
-              "fillable": false,
-              "ref": {
-                "$ref": "#/groups/0"
-              }
+              "row_section": false
             }
           ],
           [
@@ -434,11 +431,7 @@
               "text": "inner cells",
               "column_header": false,
               "row_header": false,
-              "row_section": false,
-              "fillable": false,
-              "ref": {
-                "$ref": "#/groups/1"
-              }
+              "row_section": false
             },
             {
               "row_span": 1,
@@ -497,6 +490,7 @@
         ],
         "num_rows": 1,
         "num_cols": 2,
+        "orientation": "rot_0",
         "grid": [
           [
             {

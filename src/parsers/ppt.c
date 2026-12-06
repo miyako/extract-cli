@@ -9,6 +9,9 @@
  * bullets and indent levels). A group shape with table properties is a
  * table: its cells are child shapes placed by their anchors.
  */
+#include <limits.h>
+#include <math.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -72,8 +75,10 @@ typedef struct {
     /* outline texts of the slide being read (SlideListWithText) */
     ppt_text      *outline;
     size_t         n_outline, cap_outline;
-    unsigned       list_id;
-    int            in_list;
+    size_t         page;
+    double         slide_w, slide_h; /* EMU */
+    uint32_t      *notes_ids;        /* pairs: notes id, persist id */
+    size_t         n_notes_ids;
 } ppt_ctx;
 
 static uint16_t rd16(const uint8_t *p) { return (uint16_t)(p[0] | p[1] << 8); }
@@ -275,7 +280,7 @@ static void para_text(const ppt_text *t, size_t para, ux_buf *out)
             uint32_t lo = rd16(t->text + 2 * k + 2);
             if (lo >= 0xDC00 && lo < 0xE000) { ch = 0x10000 + ((ch - 0xD800) << 10) + (lo - 0xDC00); k++; }
         }
-        if (ch == 0x0B) ux_buf_putc(out, '\n');
+        if (ch == 0x0B) ux_buf_putc(out, ' '); /* a line break: docling reads a space */
         else if (ch == '\t') ux_buf_putc(out, '\t');
         else if (ch >= 0x20) ux_utf8_put(out, ch);
     }
@@ -289,57 +294,97 @@ static size_t para_count(const ppt_text *t)
     return cnt;
 }
 
-static ux_block *add_trimmed(ux_doc *d, ux_kind kind, int level, const char *s, size_t n)
+/* a box on the slide in EMU, as LibreOffice exports it (master units to
+ * 1/100 mm to EMU), which is what docling reads after converting a .ppt */
+typedef struct {
+    int    ok;
+    double l, t, r, b;
+} ppt_box;
+
+static double ppt_emu(double mu)
 {
-    ux_buf clean;
-    ux_block *b = NULL;
-    ux_buf_init(&clean);
-    ux_collapse_ws(&clean, s, n);
-    if (clean.n) b = ux_doc_add_text(d, kind, level, clean.p, clean.n);
-    ux_buf_free(&clean);
-    return b;
+    double h = mu * 1587.5 / 360.0;
+    return (h < 0 ? -floor(-h + 0.5) : floor(h + 0.5)) * 360.0;
 }
 
-static void emit_text(ppt_ctx *c, const ppt_text *t, int numbered)
+/* Python's str.isspace() over UTF-8 */
+static int ppt_blank(const char *s, size_t n)
+{
+    size_t i = 0;
+    while (i < n) {
+        uint32_t u;
+        i += ux_utf8_next((const uint8_t *)s + i, n - i, &u);
+        if (!((u >= 9 && u <= 13) || (u >= 0x1c && u <= 0x20) || u == 0x85 || u == 0xA0 || u == 0x1680 ||
+              (u >= 0x2000 && u <= 0x200A) || u == 0x2028 || u == 0x2029 || u == 0x202F || u == 0x205F || u == 0x3000))
+            return 0;
+    }
+    return 1;
+}
+
+static void ppt_prov(const ppt_ctx *c, ux_block *b, const ppt_box *box)
+{
+    b->prov.page = c->page;
+    b->prov.has_bbox = 1;
+    b->prov.topleft = 2;
+    if (box && box->ok) {
+        b->prov.l = box->l;
+        b->prov.t = box->t;
+        b->prov.r = box->r;
+        b->prov.b = box->b;
+    } else {
+        b->prov.l = b->prov.t = 0;
+        b->prov.r = c->slide_w;
+        b->prov.b = c->slide_h;
+    }
+}
+
+/* The paragraphs of a text box as docling's pptx backend reads them: a
+ * title per paragraph of a title placeholder, list items by their bullet
+ * (nested by indent level), other paragraphs with their text as is. */
+static void emit_text(ppt_ctx *c, const ppt_text *t, int numbered, const ppt_box *box)
 {
     size_t np = para_count(t), i;
     ppt_para *pp;
     ux_buf b;
     int title = t->type == 0 || t->type == 6;
     int body = t->type == 1 || t->type == 7 || t->type == 8;
+    int any = 0, nol = 0;
+    struct { int level; unsigned id; long counter; } ol[16];
     if (t->type == 2) return; /* notes */
     pp = (ppt_para *)calloc(np, sizeof *pp);
     if (!pp) return;
     para_props(t, text_chars(t), pp, np);
     ux_buf_init(&b);
-    if (title) {
-        for (i = 0; i < np; i++) {
-            if (b.n) ux_buf_putc(&b, ' ');
-            para_text(t, i, &b);
-        }
-        if (add_trimmed(c->doc, UX_HEADING, 1, b.p ? b.p : "", b.n)) c->in_list = 0;
-    } else {
-        for (i = 0; i < np; i++) {
-            int bullet = pp[i].bullet >= 0 ? pp[i].bullet : body;
-            ux_block *blk;
-            ux_buf_reset(&b);
-            para_text(t, i, &b);
-            if (bullet) {
-                blk = add_trimmed(c->doc, UX_LIST_ITEM, pp[i].level, b.p ? b.p : "", b.n);
-                if (blk) {
-                    char *q = (char *)blk->text.p;
-                    size_t k;
-                    if (!c->in_list) c->list_id = ux_doc_new_list(c->doc);
-                    c->in_list = 1;
-                    blk->list_id = c->list_id;
-                    blk->ordered = numbered;
-                    for (k = 0; k < blk->text.n; k++)
-                        if (q[k] == '\n' || q[k] == '\t') q[k] = ' ';
-                }
-            } else if (add_trimmed(c->doc, UX_PARAGRAPH, 0, b.p ? b.p : "", b.n)) {
-                c->in_list = 0;
+    for (i = 0; i < np && !any; i++) {
+        ux_buf_reset(&b);
+        para_text(t, i, &b);
+        any = !ppt_blank(b.p ? b.p : "", b.n);
+    }
+    for (i = 0; any && i < np; i++) {
+        int bullet = title ? 0 : pp[i].bullet >= 0 ? pp[i].bullet : body;
+        ux_block *blk;
+        ux_buf_reset(&b);
+        para_text(t, i, &b);
+        if (bullet) {
+            int lvl = pp[i].level;
+            char marker[24] = "";
+            while (nol > 1 && ol[nol - 1].level > lvl) nol--;
+            if (!nol || (lvl > ol[nol - 1].level && nol < 16)) {
+                ol[nol].level = lvl;
+                ol[nol].id = ux_doc_new_list(c->doc);
+                ol[nol].counter = 0;
+                nol++;
             }
+            if (numbered) snprintf(marker, sizeof marker, "%ld.", ++ol[nol - 1].counter);
+            if (!(blk = ux_doc_add_text(c->doc, UX_LIST_ITEM, nol - 1, b.p ? b.p : "", b.n))) break;
+            blk->list_id = ol[nol - 1].id;
+            blk->ordered = numbered;
+            blk->marker = ux_doc_str(c->doc, marker, strlen(marker));
+        } else {
+            nol = 0;
+            if (!(blk = ux_doc_add_text(c->doc, title ? UX_HEADING : UX_PARAGRAPH, 1, b.p ? b.p : "", b.n))) break;
         }
+        ppt_prov(c, blk, box);
     }
     ux_buf_free(&b);
     free(pp);
@@ -406,16 +451,39 @@ static int shape_anchor(const ppt_rec *sp, double *l, double *t, double *r, doub
         *t = (int32_t)rd32(a.p + 4);
         *r = (int32_t)rd32(a.p + 8);
         *b = (int32_t)rd32(a.p + 12);
-        return *r > *l && *b > *t;
+        return *r >= *l && *b >= *t;
     }
-    if (find_child(sp, RT_CLIENTANCHOR, &a) && a.len >= 8) { /* top, left, right, bottom */
+    if (find_child(sp, RT_CLIENTANCHOR, &a) && a.len >= 16) { /* RectStruct: top, left, right, bottom */
+        *t = (int32_t)rd32(a.p);
+        *l = (int32_t)rd32(a.p + 4);
+        *r = (int32_t)rd32(a.p + 8);
+        *b = (int32_t)rd32(a.p + 12);
+        return *r >= *l && *b >= *t;
+    }
+    if (find_child(sp, RT_CLIENTANCHOR, &a) && a.len >= 8) { /* SmallRectStruct */
         *t = (int16_t)rd16(a.p);
         *l = (int16_t)rd16(a.p + 2);
         *r = (int16_t)rd16(a.p + 4);
         *b = (int16_t)rd16(a.p + 6);
-        return *r > *l && *b > *t;
+        return *r >= *l && *b >= *t;
     }
     return 0;
+}
+
+/* from a group's coordinate space to the slide's (master units) */
+typedef struct {
+    double ox, oy, sx, sy;
+} ppt_xf;
+
+static void ppt_box_of(const ppt_rec *sp, const ppt_xf *xf, ppt_box *box)
+{
+    double l, t, r, b;
+    box->ok = shape_anchor(sp, &l, &t, &r, &b);
+    if (!box->ok) return;
+    box->l = ppt_emu(xf->ox + l * xf->sx);
+    box->r = ppt_emu(xf->ox + r * xf->sx);
+    box->t = ppt_emu(xf->oy + t * xf->sy);
+    box->b = ppt_emu(xf->oy + b * xf->sy);
 }
 
 static int dbl_cmp(const void *a, const void *b)
@@ -444,10 +512,12 @@ static size_t index_of(const double *v, size_t n, double x)
     return best;
 }
 
-static void emit_table(ppt_ctx *c, const ppt_cell *cells, size_t nc)
+/* A table as docling reads it: the first row is the header, cells with
+ * text are listed with their span, empty ones are not. */
+static void emit_table(ppt_ctx *c, const ppt_cell *cells, size_t nc, const ppt_box *box)
 {
     double *xs, *ys;
-    size_t nx = 0, ny = 0, i, rows, cols;
+    size_t nx = 0, ny = 0, i, rows, cols, n_m = 0, filled = 0;
     ux_block *b;
     if (!nc) return;
     xs = (double *)malloc(2 * nc * sizeof(double));
@@ -464,34 +534,66 @@ static void emit_table(ppt_ctx *c, const ppt_cell *cells, size_t nc)
     rows = ny > 1 ? ny - 1 : 1;
     cols = nx > 1 ? nx - 1 : 1;
     if (rows * cols <= 4 * PPT_MAX_CELLS && (b = ux_doc_new_block(c->doc, UX_TABLE)) != NULL &&
-        ux_doc_table_alloc(b, c->doc, rows, cols)) {
+        ux_doc_table_alloc(b, c->doc, rows, cols) &&
+        (b->merges = (ux_range *)ux_arena_alloc(&c->doc->arena, nc * sizeof *b->merges)) != NULL) {
         for (i = 0; i < nc; i++) {
             size_t c0 = index_of(xs, nx, cells[i].l), c1 = index_of(xs, nx, cells[i].r);
             size_t r0 = index_of(ys, ny, cells[i].t), r1 = index_of(ys, ny, cells[i].b), rr, cc;
             if (c1 <= c0) c1 = c0 + 1;
             if (r1 <= r0) r1 = r0 + 1;
-            for (rr = r0; rr < r1 && rr < rows; rr++)
-                for (cc = c0; cc < c1 && cc < cols; cc++) b->cells[rr * cols + cc] = cells[i].s;
+            if (r1 > rows) r1 = rows;
+            if (c1 > cols) c1 = cols;
+            if (!cells[i].s.n || r0 >= rows || c0 >= cols) continue;
+            for (rr = r0; rr < r1; rr++)
+                for (cc = c0; cc < c1; cc++) b->cells[rr * cols + cc] = cells[i].s;
+            if (r1 - r0 > 1 || c1 - c0 > 1) {
+                b->merges[n_m].r0 = r0;
+                b->merges[n_m].c0 = c0;
+                b->merges[n_m].r1 = r1 - 1;
+                b->merges[n_m].c1 = c1 - 1;
+                n_m++;
+            }
+            filled++;
         }
+        b->n_merges = n_m;
         b->header_rows = 1;
-        ux_doc_push(c->doc, b);
-        c->in_list = 0;
+        b->sparse = 1;
+        ppt_prov(c, b, box);
+        if (filled) ux_doc_push(c->doc, b);
     }
     free(xs);
     free(ys);
 }
 
-static void walk_group(ppt_ctx *c, const ppt_rec *grp, int depth);
+static void walk_group(ppt_ctx *c, const ppt_rec *grp, const ppt_xf *xf, int depth);
 
-static void table_group(ppt_ctx *c, const ppt_rec *grp)
+/* the text of a shape as python-pptx gives it: paragraphs joined by "\n",
+ * stripped */
+static ux_str shape_plain_text(ppt_ctx *c, const ppt_text *t, char sep)
+{
+    ux_buf b;
+    size_t k, np = para_count(t), i = 0, n;
+    ux_str out;
+    ux_buf_init(&b);
+    for (k = 0; k < np; k++) {
+        if (k) ux_buf_putc(&b, sep);
+        para_text(t, k, &b);
+    }
+    n = b.n;
+    while (i < n && ppt_blank(b.p + i, 1)) i++;
+    while (n > i && ppt_blank(b.p + n - 1, 1)) n--;
+    out = ux_doc_str(c->doc, b.p ? b.p + i : "", n - i);
+    ux_buf_free(&b);
+    return out;
+}
+
+static void table_group(ppt_ctx *c, const ppt_rec *grp, const ppt_box *box)
 {
     const uint8_t *p = grp->p, *end = grp->p + grp->len;
     ppt_rec r;
     ppt_cell *cells = NULL;
-    size_t nc = 0, cap = 0, k;
+    size_t nc = 0, cap = 0;
     int first = 1;
-    ux_buf b;
-    ux_buf_init(&b);
     while (rec_at(p, end, &r)) {
         p = r.p + r.len;
         if (r.type != RT_SP) continue;
@@ -500,21 +602,10 @@ static void table_group(ppt_ctx *c, const ppt_rec *grp)
             ppt_cell cell;
             ppt_text t;
             if (!shape_anchor(&r, &cell.l, &cell.t, &cell.r, &cell.b)) continue;
-            ux_buf_reset(&b);
-            if (shape_text(c, &r, &t)) {
-                size_t np = para_count(&t);
-                for (k = 0; k < np; k++) {
-                    if (b.n) ux_buf_putc(&b, ' ');
-                    para_text(&t, k, &b);
-                }
-            }
-            {
-                ux_buf clean;
-                ux_buf_init(&clean);
-                ux_collapse_ws(&clean, b.p ? b.p : "", b.n);
-                cell.s = ux_doc_str(c->doc, clean.p ? clean.p : "", clean.n);
-                ux_buf_free(&clean);
-            }
+            cell.s.p = "";
+            cell.s.n = 0;
+            if (shape_text(c, &r, &t)) cell.s = shape_plain_text(c, &t, '\n');
+            if (!cell.s.p) break;
             if (nc >= PPT_MAX_CELLS) break;
             if (nc == cap) {
                 size_t ncap = cap ? cap * 2 : 32;
@@ -526,50 +617,80 @@ static void table_group(ppt_ctx *c, const ppt_rec *grp)
             cells[nc++] = cell;
         }
     }
-    emit_table(c, cells, nc);
+    emit_table(c, cells, nc, box);
     free(cells);
-    ux_buf_free(&b);
 }
 
 typedef struct {
     ppt_rec r;
-    double  top, left;
+    long long top, left;
     size_t  seq;
 } ppt_item;
 
-static int item_cmp(const void *a, const void *b)
+static int item_top(const void *a, const void *b)
 {
     const ppt_item *x = (const ppt_item *)a, *y = (const ppt_item *)b;
     if (x->top != y->top) return x->top < y->top ? -1 : 1;
+    return x->seq < y->seq ? -1 : x->seq > y->seq;
+}
+
+static int item_left(const void *a, const void *b)
+{
+    const ppt_item *x = (const ppt_item *)a, *y = (const ppt_item *)b;
     if (x->left != y->left) return x->left < y->left ? -1 : 1;
     return x->seq < y->seq ? -1 : x->seq > y->seq;
 }
 
-static void emit_shape(ppt_ctx *c, const ppt_rec *r, int depth)
+/* the transform into a group's child space: its FSPGR rectangle onto its anchor */
+static void group_xf(const ppt_rec *grp, const ppt_xf *xf, ppt_xf *out)
 {
-    ppt_text t;
-    if (r->type == RT_SPGR) { walk_group(c, r, depth + 1); return; }
-    if (shape_text(c, r, &t)) {
-        ppt_rec cd;
-        int numbered = find_child(r, RT_CLIENTDATA, &cd) && has_autonumber(cd.p, cd.len, 0);
-        emit_text(c, &t, numbered);
+    ppt_rec own, g;
+    double l, t, r, b;
+    *out = *xf;
+    if (!rec_at(grp->p, grp->p + grp->len, &own) || own.type != RT_SP) return;
+    if (!find_child(&own, 0xF009, &g) || g.len < 16 || !shape_anchor(&own, &l, &t, &r, &b)) return;
+    {
+        double gl = (int32_t)rd32(g.p), gt = (int32_t)rd32(g.p + 4), gr = (int32_t)rd32(g.p + 8), gb = (int32_t)rd32(g.p + 12);
+        double sx = gr > gl ? (r - l) / (gr - gl) : 1.0, sy = gb > gt ? (b - t) / (gb - gt) : 1.0;
+        out->sx = xf->sx * sx;
+        out->sy = xf->sy * sy;
+        out->ox = xf->ox + (l - gl * sx) * xf->sx;
+        out->oy = xf->oy + (t - gt * sy) * xf->sy;
     }
 }
 
-/* Shapes of a group. On the slide itself they are read top to bottom,
- * then left to right, as docling orders them; inside a group in
- * drawing order. */
-static void walk_group(ppt_ctx *c, const ppt_rec *grp, int depth)
+static void emit_shape(ppt_ctx *c, const ppt_rec *r, const ppt_xf *xf, int depth)
+{
+    ppt_text t;
+    ppt_box box;
+    if (r->type == RT_SPGR) { walk_group(c, r, xf, depth + 1); return; }
+    ppt_box_of(r, xf, &box);
+    if (shape_text(c, r, &t)) {
+        ppt_rec cd;
+        int numbered = find_child(r, RT_CLIENTDATA, &cd) && has_autonumber(cd.p, cd.len, 0);
+        emit_text(c, &t, numbered, &box);
+    }
+}
+
+/* Shapes of a group in docling's reading order: by top, a row being the
+ * shapes whose tops are within 45720 EMU of the one before, then left to
+ * right. */
+static void walk_group(ppt_ctx *c, const ppt_rec *grp, const ppt_xf *xf, int depth)
 {
     const uint8_t *p = grp->p, *end = grp->p + grp->len;
     ppt_rec r;
     ppt_item *items = NULL;
-    size_t n = 0, cap = 0, i;
+    size_t n = 0, cap = 0, i, start;
     int first = 1;
+    ppt_xf inner;
     if (depth > PPT_MAX_DEPTH) return;
+    if (depth > 0) group_xf(grp, xf, &inner);
+    else inner = *xf;
     /* the first shape of a group describes the group itself */
     if (rec_at(p, end, &r) && r.type == RT_SP && has_prop(&r, 0x039F)) {
-        table_group(c, grp);
+        ppt_box box;
+        ppt_box_of(&r, xf, &box);
+        table_group(c, grp, &box);
         return;
     }
     while (rec_at(p, end, &r)) {
@@ -586,32 +707,79 @@ static void walk_group(ppt_ctx *c, const ppt_rec *grp, int depth)
         }
         items[n].r = r;
         items[n].seq = n;
-        items[n].top = items[n].left = 0;
-        if (depth == 0) {
-            double l, t, rr, b;
+        items[n].top = items[n].left = LLONG_MAX;
+        {
             ppt_rec own;
             const ppt_rec *sp = &r;
-            if (r.type == RT_SPGR && find_child(&r, RT_SP, &own)) sp = &own;
-            if (shape_anchor(sp, &l, &t, &rr, &b)) { items[n].top = t; items[n].left = l; }
+            ppt_box box;
+            if (r.type == RT_SPGR && rec_at(r.p, r.p + r.len, &own) && own.type == RT_SP) sp = &own;
+            ppt_box_of(sp, &inner, &box);
+            if (box.ok) {
+                items[n].top = (long long)box.t;
+                items[n].left = (long long)box.l;
+            }
         }
         n++;
     }
-    if (depth == 0 && n > 1) qsort(items, n, sizeof *items, item_cmp);
-    for (i = 0; i < n; i++) emit_shape(c, &items[i].r, depth);
+    if (n > 1) {
+        qsort(items, n, sizeof *items, item_top);
+        for (start = 0, i = 1; i <= n; i++) {
+            if (i < n && (unsigned long long)items[i].top - (unsigned long long)items[i - 1].top <= 45720) continue;
+            qsort(items + start, i - start, sizeof *items, item_left);
+            start = i;
+        }
+    }
+    for (i = 0; i < n; i++) emit_shape(c, &items[i].r, &inner, depth);
     free(items);
+}
+
+/* the speaker notes: the notes text of the slide's notes page */
+static void read_notes(ppt_ctx *c, const ppt_rec *slide)
+{
+    ppt_rec atom, notes, dr, dg, grp, r;
+    const uint8_t *p, *end;
+    uint32_t nid, k;
+    if (!find_child(slide, 0x03EF, &atom) || atom.len < 20 || !(nid = rd32(atom.p + 16))) return;
+    /* the notes list (SlideListWithText, instance 2) maps the notes id to a persist id */
+    for (k = 0; k < c->n_notes_ids; k++)
+        if (c->notes_ids[2 * k] == nid) break;
+    if (k == c->n_notes_ids || !persist_rec(c, c->notes_ids[2 * k + 1], 0x03F0, &notes)) return;
+    if (!find_child(&notes, RT_PPDRAWING, &dr) || !find_child(&dr, 0xF002, &dg) || !find_child(&dg, RT_SPGR, &grp)) return;
+    p = grp.p;
+    end = grp.p + grp.len;
+    while (rec_at(p, end, &r)) {
+        ppt_text t;
+        p = r.p + r.len;
+        if (r.type != RT_SP || !shape_text(c, &r, &t) || t.type != 2) continue;
+        {
+            ux_str s = shape_plain_text(c, &t, '\n');
+            if (s.p && s.n) {
+                ux_block *b = ux_doc_add_text(c->doc, UX_PARAGRAPH, 0, s.p, s.n);
+                if (b) {
+                    b->layer = UX_LAYER_NOTES;
+                    b->prov.page = c->page;
+                    b->prov.has_bbox = 1;
+                    b->prov.topleft = 2;
+                }
+            }
+        }
+        break;
+    }
 }
 
 static void read_slide(ppt_ctx *c, const ppt_rec *slide)
 {
     ppt_rec dr, dg, grp;
+    ppt_xf id = {0, 0, 1, 1};
     if (!find_child(slide, RT_PPDRAWING, &dr)) goto outline;
     if (!find_child(&dr, 0xF002, &dg) || !find_child(&dg, RT_SPGR, &grp)) goto outline;
-    walk_group(c, &grp, 0);
+    walk_group(c, &grp, &id, 0);
+    read_notes(c, slide);
     return;
 outline: { /* no drawing: the outline text is all there is */
         size_t i;
         for (i = 0; i < c->n_outline; i++)
-            if (c->outline[i].text) emit_text(c, &c->outline[i], 0);
+            if (c->outline[i].text) emit_text(c, &c->outline[i], 0, NULL);
     }
 }
 
@@ -629,12 +797,15 @@ static void add_outline(ppt_ctx *c, const ppt_text *t)
 
 static void page_break(ppt_ctx *c, size_t *slides)
 {
+    char name[32];
     if (*slides) {
         ux_block *pb = ux_doc_new_block(c->doc, UX_PAGEBREAK);
         if (pb) ux_doc_push(c->doc, pb);
     }
+    snprintf(name, sizeof name, "slide-%zu", *slides);
+    ux_doc_add_text(c->doc, UX_SECTION, UX_SECTION_SLIDE, name, strlen(name));
     (*slides)++;
-    c->in_list = 0;
+    c->page = *slides;
 }
 
 /* Slides in SlideListWithText order, each with its outline texts. */
@@ -663,7 +834,7 @@ static size_t read_slides(ppt_ctx *c, const ppt_rec *docr)
                         if (persist_rec(c, ref, RT_SLIDE, &s)) read_slide(c, &s);
                         else {
                             size_t i;
-                            for (i = 0; i < c->n_outline; i++) emit_text(c, &c->outline[i], 0);
+                            for (i = 0; i < c->n_outline; i++) emit_text(c, &c->outline[i], 0, NULL);
                         }
                     }
                     if (!more) break;
@@ -747,7 +918,36 @@ int ux_parse_ppt(const uint8_t *data, size_t len, const ux_parse_opts *o, ux_doc
         return ux_fail(err, UX_E_PASSWORD, edit, "ppt: presentation is encrypted");
     }
     read_persist(&c, edit, &doc_ref);
-    if (persist_rec(&c, doc_ref, RT_DOCUMENT, &docr)) slides = read_slides(&c, &docr);
+    if (persist_rec(&c, doc_ref, RT_DOCUMENT, &docr)) {
+        ppt_rec da;
+        if (find_child(&docr, 0x03E9, &da) && da.len >= 8) { /* DocumentAtom: the slide size */
+            c.slide_w = floor((int32_t)rd32(da.p) * 1587.5 + 0.5);
+            c.slide_h = floor((int32_t)rd32(da.p + 4) * 1587.5 + 0.5);
+        }
+        {   /* the notes pages: SlideListWithText instance 2 */
+            const uint8_t *q = docr.p, *qe = docr.p + docr.len;
+            ppt_rec e;
+            while (rec_at(q, qe, &e)) {
+                q = e.p + e.len;
+                if (e.type == RT_SLWT && e.inst == 2) {
+                    const uint8_t *a = e.p, *ae = e.p + e.len;
+                    ppt_rec sp;
+                    while (rec_at(a, ae, &sp)) {
+                        a = sp.p + sp.len;
+                        if (sp.type == RT_SLIDEPERSIST && sp.len >= 16 && c.n_notes_ids < 65536) {
+                            uint32_t *nn = (uint32_t *)realloc(c.notes_ids, (c.n_notes_ids + 1) * 2 * sizeof *nn);
+                            if (!nn) break;
+                            c.notes_ids = nn;
+                            nn[2 * c.n_notes_ids] = rd32(sp.p + 12);
+                            nn[2 * c.n_notes_ids + 1] = rd32(sp.p);
+                            c.n_notes_ids++;
+                        }
+                    }
+                }
+            }
+        }
+        slides = read_slides(&c, &docr);
+    }
     if (!slides) { /* no usable directory: slides in stream order */
         size_t off = 0;
         while (rec_at(c.s + off, c.s + c.n, &r)) {
@@ -761,6 +961,22 @@ int ux_parse_ppt(const uint8_t *data, size_t len, const ux_parse_opts *o, ux_doc
     }
     free(c.persist);
     free(c.outline);
+    free(c.notes_ids);
     ux_buf_free(&ps);
+    /* docling: a page per slide, the size of the slide */
+    if (slides && c.slide_w > 0 && c.slide_h > 0) {
+        doc->page_w = (double *)ux_arena_alloc(&doc->arena, slides * sizeof(double));
+        doc->page_h = (double *)ux_arena_alloc(&doc->arena, slides * sizeof(double));
+        if (doc->page_w && doc->page_h) {
+            size_t k;
+            for (k = 0; k < slides; k++) {
+                doc->page_w[k] = c.slide_w;
+                doc->page_h[k] = c.slide_h;
+            }
+            doc->n_pages = slides;
+        } else {
+            doc->page_w = doc->page_h = NULL;
+        }
+    }
     return 0;
 }

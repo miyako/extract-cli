@@ -542,7 +542,25 @@ static void write_node(w_ctx *c, const ux_tree *t, size_t id, int indent, int fi
         if (first_in_list && indent == 0) sep_block(c);
         else if (c->out->n) ux_buf_putc(c->out, '\n');
         ux_buf_repeat(c->out, ' ', (size_t)indent * 4);
-        if (b->ordered) ux_buf_printf(c->out, "%zu. ", nd->ordinal);
+        if (b->marker.p) { /* docling-core: a valid marker alone, else "-" or the number, then the marker if it has letters or digits */
+            const char *m = b->marker.p;
+            size_t mn = b->marker.n, k = 0;
+            int valid = mn == 1 && (m[0] == '-' || m[0] == '*' || m[0] == '+'), alnum = 0;
+            if (!valid && mn >= 2 && m[mn - 1] == '.') {
+                for (k = 0; k + 1 < mn && m[k] >= '0' && m[k] <= '9'; k++) {}
+                valid = k + 1 == mn;
+            }
+            for (k = 0; k < mn && !alnum; k++)
+                alnum = isalnum((unsigned char)m[k]) != 0; /* markers here are ASCII */
+            if (!valid) {
+                if (!mn && nd->parent >= 0 && t->nodes[nd->parent].ordered) ux_buf_printf(c->out, "%zu. ", nd->ordinal);
+                else ux_buf_puts(c->out, "- ");
+            }
+            if (valid || alnum) {
+                ux_buf_put(c->out, m, mn);
+                ux_buf_putc(c->out, ' ');
+            }
+        } else if (b->ordered) ux_buf_printf(c->out, "%zu. ", nd->ordinal);
         else ux_buf_puts(c->out, "- ");
         put_item_text(c, t, nd, 0); /* line breaks as in paragraphs */
         for (i = nd->has_content_group ? 1 : 0; i < nd->n_children; i++) write_node(c, t, nd->children[i], indent, 0);

@@ -80,12 +80,12 @@ JSON line:
 | html | `<!doctype html`, `<html`, `<head`, `<body` | h1–h6, p, nested ul/ol/li, tables with colspan/rowspan, a `<caption>` and rich cells (decided as docling does: formatting, links, `<br>`, pictures, several blocks or a nested table), `<br>` as a line break (two or more end a paragraph), docling's Unicode clean-up (no-break spaces, dashes, curly quotes, invisible marks), a `<p>` holding only code as a code block, pre, blockquote; b/strong, i/em/var, u/ins, s/del/strike, sub, sup, code/kbd/samp and `a href` as formatting (a heading keeps it only when it covers the whole heading); `img` as a picture captioned by its `figcaption` or alt text (a picture inside a paragraph follows it); script/style/template skipped; as in docling, the `<title>` is a furniture-layer title and everything before the first heading outside lists and tables, and inside `<footer>`, is furniture: in the JSON only, not in md, text or html (an e-mail HTML body has neither); charset from BOM, `<meta>`, `--charset`, then UTF-8/Windows-1252 |
 | csv | `.csv`/`.tsv` text | RFC 4180 quoting; delimiter sniffed from `,` `;` tab `|`; first row is the header |
 | docx | ZIP with `word/document.xml` | Title and Heading *n* styles (and `outlineLvl`, `basedOn` chains) become headings; numbering definitions and `List …` styles give bullet/numbered lists with depth; tables with `gridSpan`/`vMerge`, rich cells as docling decides them (several paragraphs, formatted runs, pictures, text boxes, nested tables, which stay tables) and single-cell tables unwrapped into the text; pictures (DrawingML and VML) before their paragraph's text; run bold (also from the paragraph mark or a bold paragraph style), italic, underline, strike and sub/superscript, and external hyperlinks, on paragraphs and list items; tabs and line breaks kept; deleted revisions, field codes and `mc:Fallback` skipped |
-| xlsx/xlsm | ZIP with `xl/workbook.xml` | one heading per sheet, then one table per connected region of non-empty cells (as docling splits sheets); shared and inline strings, booleans, errors, numbers formatted like Excel's General, dates and times from built-in and custom number formats (1900 and 1904 systems); merged cells repeat their value |
+| xlsx/xlsm | ZIP with `xl/workbook.xml` | as docling's Excel backend: a `sheet` group per sheet (hidden sheets in the invisible layer), one table per connected region of values and merged cells (a merged title row over a header row becomes a text), merged cells as one cell with its span; values as openpyxl reads them and docling formats them (dates, times and durations from built-in and custom number formats in the 1900 and 1904 systems, currencies, percentages, `True`/`False`); pictures, charts (title as caption, chart type as classification, cached series as chart data) and images placed in cells (rich cells holding a picture with its alt text); items in sheet cell coordinates, listed by their top row; cell comments, legacy and threaded, as notes-layer comment groups linked from the table they are on |
 | pdf | `%PDF-` in the first 1 KiB | the text layer, laid out without models: see below |
-| pptx | ZIP with `ppt/presentation.xml` | slides in presentation order; title placeholders become headings (the first slide's centred title is the document title); body placeholders and bulleted paragraphs become list items with their level; tables with merges |
+| pptx | ZIP with `ppt/presentation.xml` | as docling's PowerPoint backend: a `chapter` group and a page (slide size, EMU) per slide; shapes in reading order (rows of tops within 45720 EMU, then left to right, placeholder positions inherited from the layout and master), groups recursed; each paragraph of a text shape is an item with the shape's box: a `title` per paragraph of a title placeholder, list items from the bullet that applies (paragraph, shape list style, layout placeholder, master text styles, else indent level), nested by level with their markers (`1.`, `a)`, `(iv)`, …), other paragraphs as `paragraph`; footer, date and slide-number placeholders are furniture; hidden shapes and slides are invisible; tables with merged cells; pictures (also picture fills) when their part is an image; charts as pictures with caption, classification and data; a shape's link on its text; speaker notes and comments in the notes layer. Equations are left out |
 | doc | compound file with a `WordDocument` stream | Word 97–2003: text through the piece table (8-bit and UTF-16 pieces), headings from built-in heading styles, `Heading n`/`Title` style names or outline levels (so localized style names work), bullet and numbered lists from the list tables, tables with merged cells laid out on their cell edges, field results without field codes, inline pictures as pictures. Word 6/95 files give their text as paragraphs |
-| xls | compound file with a `Workbook` or `Book` stream | Excel 97–2003 (BIFF8) and Excel 5/95 (BIFF5, codepage from the file): the same output as xlsx — a heading per worksheet, one table per region, numbers and dates formatted from the cell's number format, formula results, merged cells |
-| ppt | compound file with a `PowerPoint Document` stream | PowerPoint 97–2003: slides in order through the persist directory (stream order when it is damaged); shapes top to bottom; title placeholders become headings, body text and bulleted paragraphs list items (numbered when the paragraph has automatic numbering), tables rebuilt from their cells' positions; notes pages are skipped |
+| xls | compound file with a `Workbook` or `Book` stream | Excel 97–2003 (BIFF8) and Excel 5/95 (BIFF5, codepage from the file): the same output as xlsx — a sheet group per worksheet, one table per region, numbers and dates formatted from the cell's number format, formula results, merged cells; no pictures, charts or comments |
+| ppt | compound file with a `PowerPoint Document` stream | PowerPoint 97–2003, read like pptx (docling converts it with LibreOffice and reads the pptx): slides in order through the persist directory (stream order when it is damaged) with their groups and pages, shapes in the same reading order, boxes converted as LibreOffice does; title paragraphs, list items (numbered when the paragraph has automatic numbering) and paragraphs per text box; tables rebuilt from their cells' positions; speaker notes in the notes layer |
 | msg | compound file with `__properties_version1.0` | Outlook message, as docling's email backend writes it: the subject as the title, then `From:`, `To:`, `Cc:` and `Date:` (ISO 8601, UTC) lines, then the body split into paragraphs at blank lines. The sender comes from the transport headers' `From:` when present, else the sender name and SMTP address. Bcc recipients and attachments are not shown. A plain-text body wins over an HTML body, which is converted like an HTML file; Unicode and 8-bit properties (decoded with the message codepage) both work |
 | email | RFC 5322 header block (`.eml`) | the same output as msg: subject title, `From:`/`To:`/`Cc:` (encoded words decoded after the address list is split, groups flattened, comment names used), `Date:` converted to UTC, then the body. Body parts are chosen as mailparser chooses them: attachments (named parts, Content-ID parts that are not text, RTF parts, `attachment` dispositions) are skipped; all plain-text parts are used, `format=flowed` joined; else all HTML parts; else every other text part. Charsets come from the part (ISO-2022-JP, Shift_JIS, GBK, ... included) |
 | mhtml | e-mail headers with a top-level `multipart/related` and no recipients, or `.mht`/`.mhtml` | a saved web page: the HTML root of the `multipart/related` part (its `start` part, or the first; the last HTML alternative), converted as an HTML file. Images and other resources are not used |
@@ -211,9 +211,9 @@ compatibility and another spec's choice conflicted, docling won:
 - docling's own Markdown backend may nest content under section headers;
   extract keeps body items flat under `#/body`. Markdown rendering is the
   same either way.
-- Table cells repeat spanned text in every grid position and report
-  `row_span`/`col_span` as 1 (a merged rich cell is one cell with its
-  spans, as docling writes it).
+- Merged table cells are one cell with its span for xlsx, xls, pptx and
+  ppt (and rich cells everywhere); other formats repeat the text in every
+  grid position with spans of 1.
 - Block quotes have no docling label; they are written as `text` items.
 - `prov` is empty for non-paged formats, as in docling; PDF items carry
   the page and a bounding box.
@@ -223,14 +223,16 @@ compatibility and another spec's choice conflicted, docling won:
   and small-text form XObjects (vector drawings keep their labels).
   `test/docling_compare.py ... pdf` scores the difference (mean 84 of 100
   on docling's own test PDFs).
-- Charts, comments, headers/footers and footnotes in Office files are not
-  extracted yet (docling turns some charts into tables); docx pictures are
+- docx and doc: charts, comments, headers/footers and footnotes are not
+  extracted yet (xlsx and pptx have their charts and comments); docx pictures are
   placeholders without image data, and several pictures in one paragraph
   are not grouped into a picture area.
 - doc, xls and ppt: docling converts them with LibreOffice first. A Word
   `Title` paragraph comes out as a top-level section header (`##`), as in
   docling's results for .doc; every PowerPoint slide title is a `#`
-  heading. Bold and italic are not marked in these formats yet.
+  heading. Bold and italic are not marked in these formats yet. ppt boxes
+  can differ from LibreOffice's by a rounding step, and its pptx export
+  makes the slide one master unit wider.
 - Rich table cells (a cell with formatting, links, several paragraphs,
   lists, pictures or a nested table becomes a group of items that the
   cell refers to, as in docling) come from HTML and docx; in other

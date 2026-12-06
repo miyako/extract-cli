@@ -25,6 +25,9 @@ typedef struct {
     size_t          cell_r, cell_c; /* rich_cell: the cell's first slot */
     size_t          cell_rs, cell_cs; /* rich_cell: the rows and columns it spans */
     long           *cell_groups;  /* tables with rich cells: rows*cols group nodes, -1 for plain cells */
+    size_t         *comments;     /* the comment texts about this item */
+    size_t          n_comments, cap_comments;
+    long           *merge_of;     /* tables with merges: rows*cols indexes into b->merges, -1 */
     size_t          cap_node;     /* tables: their caption's node + 1, 0 for none */
     const ux_block *section;      /* groups: the UX_SECTION block of a sheet or slide group */
 } ux_node;
@@ -55,6 +58,9 @@ ux_str ux_node_href(const ux_node *nd);
 /* Map a code fence info string to docling's CodeLanguageLabel value, or
  * NULL when unknown. */
 const char *ux_code_language(const char *info, size_t n);
+/* The cell at a table slot: its first slot and its span (a rich cell or a
+ * merged range). 1 when (r, c) is that first slot. */
+int ux_table_cell(const ux_tree *t, size_t table, size_t r, size_t c, size_t *r0, size_t *c0, size_t *rs, size_t *cs);
 /* A table slot's rich-cell group node, or -1 for a plain cell. */
 long ux_tree_cell_group(const ux_tree *t, size_t table, size_t r, size_t c);
 #endif

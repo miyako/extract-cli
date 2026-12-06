@@ -21,7 +21,7 @@ extern "C" {
 
 typedef enum {
     UX_HEADING,   /* level 1..6; level 1 maps to docling "title"       */
-    UX_PARAGRAPH,
+    UX_PARAGRAPH, /* level 1: docling's "paragraph" label (slides), else "text" */
     UX_LIST_ITEM, /* level = depth (0-based), ordered, list_id groups  */
     UX_TABLE,
     UX_CODE,
@@ -32,7 +32,9 @@ typedef enum {
                    * alone in a rich cell, the cell refers to it directly */
     UX_SECTION,   /* starts docling's group for a sheet (level 0) or a slide
                    * (level 1, "chapter"): text is its name; the blocks up to
-                   * the next section are in it */
+                   * the next section are in it. ordered: the group lists its
+                   * items by their provenance top (stable), as docling sorts
+                   * a sheet; the blocks stay in the order they were added */
     UX_KIND_COUNT
 } ux_kind;
 
@@ -44,6 +46,7 @@ typedef enum {
 
 #define UX_SECTION_SHEET 0
 #define UX_SECTION_SLIDE 1
+#define UX_SECTION_COMMENT 2 /* docling's "comment_section": the comments on one cell or of one slide comment */
 
 typedef struct {
     size_t page;       /* 1-based page/slide/sheet, 0 = unknown */
@@ -51,13 +54,19 @@ typedef struct {
     size_t char_len;
     int    has_bbox;   /* l, t, r, b are set (paged formats) */
     double l, t, r, b; /* bounding box, PDF units, origin bottom-left */
-    int    topleft;    /* the box has its origin top-left (sheet cell units) */
+    int    topleft;    /* the box has its origin top-left: 1 sheet cell units
+                        * (only a chart caption has a charspan), 2 slide EMU */
 } ux_prov;
 
 typedef struct {
     const char *p; /* UTF-8, NUL-terminated for convenience */
     size_t      n;
 } ux_str;
+
+/* a range of table slots, 0-based and inclusive */
+typedef struct {
+    size_t r0, c0, r1, c1;
+} ux_range;
 
 /* inline formatting of a run of text (docling's Formatting, plus code) */
 enum {
@@ -84,6 +93,10 @@ typedef struct ux_block {
     int      level;
     int      ordered;     /* list item: 1 = numbered            */
     unsigned list_id;     /* list item: items sharing an id form one list */
+    ux_str   marker;      /* list item: its marker as the source shows it ("a)",
+                           * "" for a bullet); p NULL: "-" or the number. An
+                           * item with a marker stays in its list when it
+                           * switches between bullets and numbers. */
     ux_str   text;        /* heading/paragraph/list item/code/quote */
     ux_span *spans;       /* inline formatting, NULL when plain */
     size_t   n_spans;
@@ -92,6 +105,11 @@ typedef struct ux_block {
     size_t   rows, cols;
     size_t   header_rows; /* table: leading rows that are column headers */
     size_t   header_cols; /* table: leading columns that are row headers (below header_rows) */
+    /* table: merged cells, one cell spanning its slots (cells repeat its
+     * text in every slot). Ranges that overlap an earlier one are ignored. */
+    ux_range *merges;
+    size_t   n_merges;
+    int      sparse;      /* table: docling lists no empty plain cell in table_cells */
     /* picture: docling's meta. desc is its description (alt text), cls its
      * classification (a class_name such as "bar_chart", NULL for none), and
      * cells/rows/cols/header_* the data of a chart (tabular_chart). */
@@ -103,6 +121,8 @@ typedef struct ux_block {
     struct ux_block **rich;
     ux_prov  prov;
     int      layer;       /* docling's content layer, UX_LAYER_*: only the body is in md/text/html */
+    const struct ux_block *target; /* a comment: the item it is about (its first node:
+                                    * a chart's caption before the chart) */
     struct ux_block *next;
 } ux_block;
 

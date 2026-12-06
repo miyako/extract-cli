@@ -238,6 +238,7 @@
         ],
         "num_rows": 4,
         "num_cols": 4,
+        "orientation": "rot_0",
         "grid": [
           [
             {

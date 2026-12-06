@@ -2,6 +2,7 @@
 
 #include <ctype.h>
 #include <stdio.h>
+#include <stdint.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -153,6 +154,53 @@ static int add_rich_cells(ux_tree *t, const ux_block *b, long id, int nest)
     return 0;
 }
 
+/* which merged range covers each slot of a table */
+static int add_merges(ux_tree *t, const ux_block *b, long id)
+{
+    size_t k, r, c, cols = b->cols;
+    long *mo;
+    if (!b->n_merges || !b->rows || !cols) return 0;
+    mo = (long *)malloc(b->rows * cols * sizeof *mo);
+    if (!mo) return -1;
+    for (k = 0; k < b->rows * cols; k++) mo[k] = -1;
+    for (k = 0; k < b->n_merges; k++) {
+        const ux_range *m = &b->merges[k];
+        int free_ = 1;
+        if (m->r0 > m->r1 || m->c0 > m->c1 || m->r1 >= b->rows || m->c1 >= cols) continue;
+        for (r = m->r0; r <= m->r1 && free_; r++)
+            for (c = m->c0; c <= m->c1 && free_; c++) free_ = mo[r * cols + c] < 0;
+        if (!free_) continue;
+        for (r = m->r0; r <= m->r1; r++)
+            for (c = m->c0; c <= m->c1; c++) mo[r * cols + c] = (long)k;
+    }
+    t->nodes[id].merge_of = mo;
+    return 0;
+}
+
+int ux_table_cell(const ux_tree *t, size_t table, size_t r, size_t c, size_t *r0, size_t *c0, size_t *rs, size_t *cs)
+{
+    const ux_node *nd = &t->nodes[table];
+    long g = ux_tree_cell_group(t, table, r, c), m;
+    if (g >= 0) {
+        const ux_node *gn = &t->nodes[g];
+        *r0 = gn->cell_r;
+        *c0 = gn->cell_c;
+        *rs = gn->cell_rs;
+        *cs = gn->cell_cs;
+    } else if (nd->merge_of && (m = nd->merge_of[r * nd->b->cols + c]) >= 0) {
+        const ux_range *mr = &nd->b->merges[m];
+        *r0 = mr->r0;
+        *c0 = mr->c0;
+        *rs = mr->r1 - mr->r0 + 1;
+        *cs = mr->c1 - mr->c0 + 1;
+    } else {
+        *r0 = r;
+        *c0 = c;
+        *rs = *cs = 1;
+    }
+    return *r0 == r && *c0 == c;
+}
+
 long ux_tree_cell_group(const ux_tree *t, size_t table, size_t r, size_t c)
 {
     const ux_node *nd = &t->nodes[table];
@@ -160,10 +208,73 @@ long ux_tree_cell_group(const ux_tree *t, size_t table, size_t r, size_t c)
     return nd->cell_groups[r * nd->b->cols + c];
 }
 
+typedef struct {
+    const ux_block *b;
+    size_t          node;
+} tree_bref;
+
+static int bref_cmp(const void *x, const void *y)
+{
+    const tree_bref *a = (const tree_bref *)x, *c = (const tree_bref *)y;
+    if (a->b != c->b) return (uintptr_t)a->b < (uintptr_t)c->b ? -1 : 1;
+    return a->node < c->node ? -1 : a->node > c->node;
+}
+
 int ux_tree_build(const ux_doc *d, ux_tree *t)
 {
+    size_t i;
     memset(t, 0, sizeof *t);
-    return build_chain(t, d->head, -1, 0);
+    if (build_chain(t, d->head, -1, 0)) return -1;
+    /* comments: listed on the item they are about (its first node) */
+    for (i = 0; i < t->n && !(t->nodes[i].b && t->nodes[i].b->target); i++) {}
+    if (i < t->n) {
+        tree_bref *ix = (tree_bref *)malloc(t->n * sizeof *ix);
+        size_t m = 0;
+        if (!ix) return -1;
+        for (i = 0; i < t->n; i++)
+            if (t->nodes[i].b) { ix[m].b = t->nodes[i].b; ix[m].node = i; m++; }
+        qsort(ix, m, sizeof *ix, bref_cmp);
+        for (i = 0; i < t->n; i++) {
+            const ux_block *tg = t->nodes[i].b ? t->nodes[i].b->target : NULL;
+            size_t lo = 0, hi = m;
+            ux_node *nd;
+            if (!tg || t->nodes[i].kind != N_TEXT || t->nodes[i].span) continue;
+            while (lo < hi) { /* the first entry for tg */
+                size_t mid = lo + (hi - lo) / 2;
+                if (bref_cmp(&ix[mid], &(tree_bref){tg, 0}) < 0) lo = mid + 1;
+                else hi = mid;
+            }
+            if (lo == m || ix[lo].b != tg) continue;
+            nd = &t->nodes[ix[lo].node];
+            if (nd->n_comments == nd->cap_comments) {
+                size_t nc = nd->cap_comments ? nd->cap_comments * 2 : 4;
+                size_t *np = (size_t *)realloc(nd->comments, nc * sizeof *np);
+                if (!np) { free(ix); return -1; }
+                nd->comments = np;
+                nd->cap_comments = nc;
+            }
+            nd->comments[nd->n_comments++] = i;
+        }
+        free(ix);
+    }
+    /* a sheet whose items docling sorts by their top (stable): the children
+     * move, the arrays keep the order the items were added in */
+    for (i = 0; i < t->n; i++) {
+        ux_node *nd = &t->nodes[i];
+        size_t a, k;
+        if (!nd->section || !nd->section->ordered) continue;
+        for (a = 1; a < nd->n_children; a++) {
+            size_t v = nd->children[a];
+            double key = t->nodes[v].b ? t->nodes[v].b->prov.t : 0;
+            for (k = a; k > 0; k--) {
+                const ux_node *p = &t->nodes[nd->children[k - 1]];
+                if ((p->b ? p->b->prov.t : 0) <= key) break;
+                nd->children[k] = nd->children[k - 1];
+            }
+            nd->children[k] = v;
+        }
+    }
+    return 0;
 }
 
 /* the blocks from first on, under base (-1: the body) */
@@ -207,7 +318,7 @@ static int build_chain(ux_tree *t, const ux_block *first, long base, int nest)
                 if (id < -1) return -1;
             }
             if (b->kind == UX_TABLE) {
-                if (add_rich_cells(t, b, id, nest)) return -1;
+                if (add_merges(t, b, id) || add_rich_cells(t, b, id, nest)) return -1;
                 continue;
             }
             if (b->kind == UX_PICTURE) {
@@ -228,7 +339,7 @@ static int build_chain(ux_tree *t, const ux_block *first, long base, int nest)
             int lv = b->level < 0 ? 0 : (b->level >= MAX_DEPTH ? MAX_DEPTH - 1 : b->level);
             /* a jump of several levels attaches to the deepest open one */
             if (lv > depth + 1) lv = depth + 1;
-            if (lv <= depth && (grp_list[lv] != b->list_id || t->nodes[grp[lv]].ordered != b->ordered))
+            if (lv <= depth && (grp_list[lv] != b->list_id || (!b->marker.p && t->nodes[grp[lv]].ordered != b->ordered)))
                 depth = lv - 1; /* new list at lv (other list, or bullets <-> numbers) */
             if (lv > depth) {
                 long parent = lv == 0 ? base : (last_item[lv - 1] >= 0 ? last_item[lv - 1] : grp[lv - 1]);
@@ -260,6 +371,8 @@ void ux_tree_free(ux_tree *t)
     for (i = 0; i < t->n; i++) {
         free(t->nodes[i].children);
         free(t->nodes[i].cell_groups);
+        free(t->nodes[i].merge_of);
+        free(t->nodes[i].comments);
     }
     free(t->nodes);
     free(t->body);
@@ -276,7 +389,9 @@ void ux_tree_ref(const ux_tree *t, size_t node, char *buf, size_t cap)
 const char *ux_tree_label(const ux_node *nd)
 {
     if (nd->kind == N_GROUP) {
-        if (nd->section) return nd->section->level == UX_SECTION_SLIDE ? "chapter" : "sheet";
+        if (nd->section)
+            return nd->section->level == UX_SECTION_SLIDE ? "chapter"
+                 : nd->section->level == UX_SECTION_COMMENT ? "comment_section" : "sheet";
         return nd->inline_group ? "inline" : nd->rich_cell ? "unspecified" : "list";
     } /* enumerated lives on the items */
     if (nd->span) return (nd->span->fmt & UX_F_CODE) ? "code" : "text";
@@ -287,6 +402,7 @@ const char *ux_tree_label(const ux_node *nd)
     case UX_HEADING: return nd->b->level <= 1 ? "title" : "section_header";
     case UX_LIST_ITEM: return "list_item";
     case UX_CODE: return "code";
+    case UX_PARAGRAPH: return nd->b->level == 1 ? "paragraph" : "text";
     default: return "text";
     }
 }
