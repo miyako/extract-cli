@@ -50,6 +50,9 @@ int ux_parse_txt(const uint8_t *, size_t, const ux_parse_opts *, ux_doc *, ux_er
 int ux_parse_md(const uint8_t *, size_t, const ux_parse_opts *, ux_doc *, ux_err *);
 int ux_parse_html(const uint8_t *, size_t, const ux_parse_opts *, ux_doc *, ux_err *);
 int ux_parse_csv(const uint8_t *, size_t, const ux_parse_opts *, ux_doc *, ux_err *);
+int ux_parse_docx(const uint8_t *, size_t, const ux_parse_opts *, ux_doc *, ux_err *);
+int ux_parse_xlsx(const uint8_t *, size_t, const ux_parse_opts *, ux_doc *, ux_err *);
+int ux_parse_pptx(const uint8_t *, size_t, const ux_parse_opts *, ux_doc *, ux_err *);
 
 #ifdef __cplusplus
 }

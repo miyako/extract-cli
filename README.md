@@ -18,7 +18,9 @@ docling-compatibility goal from [`docs/specs/claude.md`](docs/specs/claude.md).
 | Area | State |
 | --- | --- |
 | Input: txt, md, html, csv/tsv | done (built-in parsers, no dependencies) |
-| Input: pdf, docx/xlsx/pptx, doc/xls/ppt/msg, eml, rtf, odf, epub | detected by content, parsing planned (P1) |
+| Input: docx, xlsx/xlsm, pptx | done (built-in ZIP, DEFLATE and XML readers) |
+| Input: pdf, doc/xls/ppt/msg, eml/mhtml, rtf | detected by content, parsing in progress (P1) |
+| Input: odf, epub | detected by content, parsing planned |
 | Output: md, json, text, html | done |
 | Output: yaml, doctags, chunks | planned (P1/P2) |
 | GGUF tokenizer and chunking | planned (P2) |
@@ -84,6 +86,10 @@ JSON report format and the known differences from docling.
 - `test/cli.sh` — exit codes, output layout, filters, reports, limits.
 - `test/conformance.py` — DoclingDocument validation and md/text parity
   with docling-core.
+- `test/docling_compare.py` — scores Markdown output against docling's
+  own ground truth for its test documents (`docx xlsx pptx ...`).
+- `test/tools/gen_office.py` — regenerates the Office samples in the
+  corpus (needs python-docx, openpyxl, python-pptx).
 - `test/fuzz/` — a libFuzzer harness over all parsers and writers, plus a
   standalone mutation driver for machines without libFuzzer.
 

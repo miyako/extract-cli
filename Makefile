@@ -17,10 +17,10 @@ build/libextractcore.a: $(OBJ)
 	ar rcs $@ $^
 
 build/extract: src/cli/main.c build/libextractcore.a
-	$(CC) $(CPPFLAGS) $(WARN) -D_POSIX_C_SOURCE=200809L $(CFLAGS) $< build/libextractcore.a -o $@ $(LDFLAGS)
+	$(CC) $(CPPFLAGS) $(WARN) -D_POSIX_C_SOURCE=200809L $(CFLAGS) $< build/libextractcore.a -o $@ $(LDFLAGS) -lm
 
 build/unit_tests: test/unit/test_main.c build/libextractcore.a
-	$(CC) $(CPPFLAGS) $(WARN) $(CFLAGS) $< build/libextractcore.a -o $@ $(LDFLAGS)
+	$(CC) $(CPPFLAGS) $(WARN) $(CFLAGS) $< build/libextractcore.a -o $@ $(LDFLAGS) -lm
 
 check: build/extract build/unit_tests
 	./build/unit_tests

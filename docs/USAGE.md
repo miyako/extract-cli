@@ -79,13 +79,22 @@ JSON line:
 | md | `.md`/`.markdown` text | CommonMark blocks (ATX/setext headings, nested lists, block quotes, fenced and indented code) and GFM tables; inline markup is reduced to plain text as docling stores it |
 | html | `<!doctype html`, `<html`, `<head`, `<body` | h1–h6, p, nested ul/ol/li, tables with colspan/rowspan, pre, blockquote; script/style/template skipped; charset from BOM, `<meta>`, `--charset`, then UTF-8/Windows-1252 |
 | csv | `.csv`/`.tsv` text | RFC 4180 quoting; delimiter sniffed from `,` `;` tab `|`; first row is the header |
+| docx | ZIP with `word/document.xml` | Title and Heading *n* styles (and `outlineLvl`, `basedOn` chains) become headings; numbering definitions and `List …` styles give bullet/numbered lists with depth; tables with `gridSpan`/`vMerge` (nested tables are flattened into their cell); tabs and line breaks kept; deleted revisions, field codes and `mc:Fallback` skipped |
+| xlsx/xlsm | ZIP with `xl/workbook.xml` | one heading per sheet, then one table per connected region of non-empty cells (as docling splits sheets); shared and inline strings, booleans, errors, numbers formatted like Excel's General, dates and times from built-in and custom number formats (1900 and 1904 systems); merged cells repeat their value |
+| pptx | ZIP with `ppt/presentation.xml` | slides in presentation order; title placeholders become headings (the first slide's centred title is the document title); body placeholders and bulleted paragraphs become list items with their level; tables with merges |
 
 Text decoding: a BOM always wins; then `--charset`; then BOM-less UTF-16
 by NUL pattern; then UTF-8 if valid, else Windows-1252. Malformed UTF-8 is
 replaced with U+FFFD; NUL bytes are dropped; CRLF and CR become LF.
 
-Detected but not yet parsed (exit 1, `E_FMT`): pdf, docx, xlsx, pptx, odf,
-epub, cfb (doc/xls/ppt/msg), rtf, email (eml/mhtml), zip.
+ZIP containers are opened through their central directory with a
+built-in DEFLATE decoder; XML is read with a non-validating parser that
+never expands DTD entities. Encrypted (CFB-wrapped) Office files report
+`E_PASSWORD`. Decompressed parts are capped at 200 × the input size
+(at least 64 MiB) and `--max-bytes`.
+
+Detected but not yet parsed (exit 1, `E_FMT`): pdf, odf, epub, cfb
+(doc/xls/ppt/msg), rtf, email (eml/mhtml), other zip.
 
 ## Output formats
 
@@ -138,6 +147,10 @@ compatibility and another spec's choice conflicted, docling won:
   `row_span`/`col_span` as 1.
 - Block quotes have no docling label; they are written as `text` items.
 - `prov` is empty for all current (non-paged) formats, as in docling.
+- Charts, images, comments, headers/footers and footnotes in Office files
+  are not extracted yet; docling turns some charts into tables.
+- Checkbox list items and East Asian list numbering are rendered as plain
+  list items.
 - Code fence info strings map to docling's `CodeLanguageLabel` when they
   name a known language (`py`, `js`, `c++`, ...), otherwise `unknown`.
 
@@ -147,4 +160,5 @@ Inline Markdown search (link text, code spans) looks at most 4 KiB ahead,
 which keeps inputs full of unmatched `[` or `` ` `` linear. HTML lists
 nest at most 16 levels deep and Markdown lists 16 (deeper items share the
 deepest level); tables are capped at 512 (HTML), 256 (Markdown) and 4096
-(CSV) columns.
+(CSV) columns. Spreadsheets keep at most 4 million cells per sheet; extra
+cells are dropped with a warning.

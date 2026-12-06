@@ -67,7 +67,8 @@ int ux_tree_build(const ux_doc *d, ux_tree *t)
             int lv = b->level < 0 ? 0 : (b->level >= MAX_DEPTH ? MAX_DEPTH - 1 : b->level);
             /* a jump of several levels attaches to the deepest open one */
             if (lv > depth + 1) lv = depth + 1;
-            if (lv <= depth && grp_list[lv] != b->list_id) depth = lv - 1; /* new list at lv */
+            if (lv <= depth && (grp_list[lv] != b->list_id || t->nodes[grp[lv]].ordered != b->ordered))
+                depth = lv - 1; /* new list at lv (other list, or bullets <-> numbers) */
             if (lv > depth) {
                 long parent = lv == 0 ? -1 : (last_item[lv - 1] >= 0 ? last_item[lv - 1] : grp[lv - 1]);
                 long g = new_node(t, N_GROUP, NULL, parent);

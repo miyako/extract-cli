@@ -3,6 +3,8 @@
 #include <string.h>
 
 #include "extract/extract.h"
+#include "extract/xml.h"
+#include "extract/zip.h"
 
 static int failures = 0, checks = 0;
 
@@ -167,12 +169,108 @@ static void test_detect(void)
     CHECK(!strcmp(detect("<!DOCTYPE html><p>x", 19, "doc"), "html")); /* .doc that is HTML */
     CHECK(!strcmp(detect("{\\rtf1\\ansi x}", 14, "doc"), "rtf"));     /* .doc that is RTF */
     CHECK(!strcmp(detect("\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1", 8, "xls"), "cfb"));
-    CHECK(!strcmp(detect("PK\x03\x04....[Content_Types].xml....word/document.xml", 50, NULL), "docx"));
     CHECK(!strcmp(detect("# Title\n", 8, "md"), "md"));
     CHECK(!strcmp(detect("# Title\n", 8, NULL), "txt"));
     CHECK(!strcmp(detect("a,b\n1,2\n", 8, "CSV"), "csv"));
     CHECK(!strcmp(detect("From: a@b\nTo: c@d\nSubject: x\n\nbody", 34, "txt"), "email"));
     CHECK(!strcmp(detect("\x7f" "ELF\x02\x01\x01\0\0\0\0\0\0\0\0\0", 16, NULL), "(null)"));
+}
+
+
+static void w16(uint8_t *out, size_t *pos, uint32_t v)
+{
+    out[(*pos)++] = (uint8_t)v;
+    out[(*pos)++] = (uint8_t)(v >> 8);
+}
+
+static void w32(uint8_t *out, size_t *pos, uint32_t v)
+{
+    w16(out, pos, v & 0xFFFF);
+    w16(out, pos, v >> 16);
+}
+
+/* Build a stored (uncompressed) zip with the given members. */
+static size_t make_zip(uint8_t *out, const char *const *names, const char *const *bodies, int n)
+{
+    size_t pos = 0, cd, offs[8];
+    int i;
+#define W16(v) w16(out, &pos, (uint32_t)(v))
+#define W32(v) w32(out, &pos, (uint32_t)(v))
+    for (i = 0; i < n; i++) {
+        size_t nl = strlen(names[i]), bl = strlen(bodies[i]);
+        offs[i] = pos;
+        W32(0x04034b50); W16(20); W16(0); W16(0); W16(0); W16(0); W32(0);
+        W32(bl); W32(bl); W16(nl); W16(0);
+        memcpy(out + pos, names[i], nl); pos += nl;
+        memcpy(out + pos, bodies[i], bl); pos += bl;
+    }
+    cd = pos;
+    for (i = 0; i < n; i++) {
+        size_t nl = strlen(names[i]), bl = strlen(bodies[i]);
+        W32(0x02014b50); W16(20); W16(20); W16(0); W16(0); W16(0); W16(0); W32(0);
+        W32(bl); W32(bl); W16(nl); W16(0); W16(0); W16(0); W16(0); W32(0); W32(offs[i]);
+        memcpy(out + pos, names[i], nl); pos += nl;
+    }
+    W32(0x06054b50); W16(0); W16(0); W16(n); W16(n); W32(pos - cd); W32(cd); W16(0);
+#undef W16
+#undef W32
+    return pos;
+}
+
+static void test_zip_inflate(void)
+{
+    static const uint8_t z[] = {0x78,0xda,0xcb,0x48,0xcd,0xc9,0xc9,0x57,0xc8,0x40,0x22,0x53,0x52,0xd3,0x72,0x12,
+                                0x4b,0x52,0x51,0xc4,0x46,0x65,0x86,0xbb,0x0c,0x00,0xf2,0xea,0xbf,0x55};
+    static const char *const names[] = {"[Content_Types].xml", "word/document.xml"};
+    static const char *const bodies[] = {"<Types/>", "<w:document/>"};
+    uint8_t zipbuf[1024];
+    size_t zl;
+    ux_buf b;
+    ux_zip zip;
+    ux_err e;
+    const ux_zip_entry *ent;
+    ux_buf_init(&b);
+    CHECK(ux_zlib_inflate(z, sizeof z, &b, 0) == 0);
+    CHECK(b.n == 520 && memcmp(b.p, "hello hello hello deflate hello", 31) == 0);
+    ux_buf_reset(&b);
+    CHECK(ux_zlib_inflate(z, sizeof z, &b, 100) == UX_E_CAP); /* expansion cap */
+    ux_buf_reset(&b);
+    CHECK(ux_zlib_inflate(z, 12, &b, 0) == UX_E_FMT);          /* truncated */
+    zl = make_zip(zipbuf, names, bodies, 2);
+    CHECK(!strcmp(detect((const char *)zipbuf, zl, NULL), "docx"));
+    CHECK(ux_zip_open(&zip, zipbuf, zl, &e) == 0 && zip.n_entries == 2);
+    ent = ux_zip_find(&zip, "/WORD/Document.xml");
+    CHECK(ent && ux_zip_read(&zip, ent, &b, 0, &e) == 0);
+    CHECK_STR(b, "<w:document/>");
+    ux_zip_close(&zip);
+    CHECK(ux_zip_open(&zip, zipbuf, 30, &e) != 0);
+    ux_buf_free(&b);
+}
+
+static void test_xml(void)
+{
+    const char *src = "<?xml version=\"1.0\"?><!DOCTYPE x [<!ENTITY e \"boom\">]>"
+                      "<a:root xmlns:a=\"u\" r:id=\"rId1\" id=\"7\"><a:t>x &amp; &#x1F600;&e;</a:t><b/>"
+                      "<![CDATA[<raw>]]><!-- c --></a:root>";
+    ux_xml x;
+    ux_buf v;
+    ux_buf_init(&v);
+    ux_xml_init(&x, src, strlen(src), 16);
+    CHECK(ux_xml_next(&x) == UX_XML_START && ux_xml_is(&x, "root"));
+    CHECK(ux_xml_pattr(&x, "id", &v) && !strcmp(v.p, "rId1"));
+    CHECK(ux_xml_attr(&x, "id", &v));
+    CHECK(ux_xml_next(&x) == UX_XML_START && ux_xml_is(&x, "t"));
+    CHECK(ux_xml_next(&x) == UX_XML_TEXT);
+    CHECK_STR(x.text, "x & \xF0\x9F\x98\x80&e;"); /* custom entities are never expanded */
+    CHECK(ux_xml_next(&x) == UX_XML_END);
+    CHECK(ux_xml_next(&x) == UX_XML_START && x.empty && ux_xml_is(&x, "b"));
+    CHECK(ux_xml_next(&x) == UX_XML_END);
+    CHECK(ux_xml_next(&x) == UX_XML_TEXT);
+    CHECK_STR(x.text, "<raw>");
+    CHECK(ux_xml_next(&x) == UX_XML_END && x.depth == 0);
+    CHECK(ux_xml_next(&x) == UX_XML_EOF);
+    ux_xml_free(&x);
+    ux_buf_free(&v);
 }
 
 static ux_block *nth(ux_doc *d, size_t i)
@@ -278,6 +376,8 @@ int main(void)
     test_sha256();
     test_arena();
     test_detect();
+    test_zip_inflate();
+    test_xml();
     test_md();
     test_html();
     test_csv_txt();

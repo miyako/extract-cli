@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "extract/parser.h"
+#include "extract/zip.h"
 
 static int has_prefix(const uint8_t *d, size_t n, const char *p, size_t pn)
 {
@@ -43,17 +44,24 @@ static int ext_is(const char *ext, const ux_format *f)
 
 static const ux_format *zip_kind(const uint8_t *d, size_t n, const char *ext)
 {
-    /* Look at member names in the local headers near the start. */
+    ux_zip z;
+    const ux_format *f = NULL;
     size_t win = n < 65536 ? n : 65536;
     if (contains(d, win, "mimetypeapplication/epub+zip")) return ux_format_by_name("epub");
     if (contains(d, win, "mimetypeapplication/vnd.oasis.opendocument")) return ux_format_by_name("odf");
-    if (contains(d, win, "[Content_Types].xml") || contains(d, win, "_rels/.rels")) {
-        if (contains(d, win, "word/")) return ux_format_by_name("docx");
-        if (contains(d, win, "xl/")) return ux_format_by_name("xlsx");
-        if (contains(d, win, "ppt/")) return ux_format_by_name("pptx");
-        if (ext_is(ext, ux_format_by_name("docx"))) return ux_format_by_name("docx");
-        if (ext_is(ext, ux_format_by_name("xlsx"))) return ux_format_by_name("xlsx");
-        if (ext_is(ext, ux_format_by_name("pptx"))) return ux_format_by_name("pptx");
+    if (ux_zip_open(&z, d, n, NULL) == 0) {
+        if (ux_zip_find(&z, "word/document.xml")) f = ux_format_by_name("docx");
+        else if (ux_zip_find(&z, "xl/workbook.xml")) f = ux_format_by_name("xlsx");
+        else if (ux_zip_find(&z, "ppt/presentation.xml")) f = ux_format_by_name("pptx");
+        else if (ux_zip_find(&z, "[Content_Types].xml")) {
+            /* main part under a non-standard name: let the extension decide */
+            if (ext_is(ext, ux_format_by_name("docx"))) f = ux_format_by_name("docx");
+            else if (ext_is(ext, ux_format_by_name("xlsx"))) f = ux_format_by_name("xlsx");
+            else if (ext_is(ext, ux_format_by_name("pptx"))) f = ux_format_by_name("pptx");
+        } else if (ux_zip_find(&z, "META-INF/container.xml")) f = ux_format_by_name("epub");
+        else if (ux_zip_find(&z, "content.xml") && ux_zip_find(&z, "META-INF/manifest.xml")) f = ux_format_by_name("odf");
+        ux_zip_close(&z);
+        if (f) return f;
     }
     return ux_format_by_name("zip");
 }

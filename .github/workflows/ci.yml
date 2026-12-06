@@ -56,7 +56,7 @@ jobs:
         run: |
           gcc -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -Iinclude \
             test/fuzz/fuzz_parse.c test/fuzz/standalone.c \
-            src/util/*.c src/core/*.c src/parsers/*.c src/serializers/*.c -o fuzz
+            src/util/*.c src/core/*.c src/parsers/*.c src/serializers/*.c -lm -o fuzz
           mkdir seeds
           for f in test/corpus/*; do for k in 0 1 2 3 4; do
             { printf "\\$(printf %o $k)"; cat "$f"; } > "seeds/${k}_$(basename "$f")"; done; done

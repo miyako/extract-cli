@@ -18,6 +18,9 @@ file(GLOB EXTRACT_CORE_SOURCES CONFIGURE_DEPENDS
 
 add_library(extractcore STATIC ${EXTRACT_CORE_SOURCES})
 target_include_directories(extractcore PUBLIC include)
+if(NOT MSVC)
+  target_link_libraries(extractcore PUBLIC m)
+endif()
 
 add_executable(extract src/cli/main.c)
 target_link_libraries(extract PRIVATE extractcore)
