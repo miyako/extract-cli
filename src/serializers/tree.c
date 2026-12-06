@@ -36,7 +36,7 @@ static long new_node(ux_tree *t, ux_node_kind kind, const ux_block *b, long pare
     nd->kind = kind;
     nd->b = b;
     nd->parent = parent;
-    nd->idx = kind == N_TEXT ? t->n_texts++ : kind == N_TABLE ? t->n_tables++ : t->n_groups++;
+    nd->idx = kind == N_TEXT ? t->n_texts++ : kind == N_TABLE ? t->n_tables++ : kind == N_PICTURE ? t->n_pictures++ : t->n_groups++;
     if (parent < 0) {
         if (push_idx(&t->body, &t->n_body, &t->cap_body, id)) return -2;
     } else {
@@ -59,7 +59,7 @@ int ux_tree_build(const ux_doc *d, ux_tree *t)
         if (b->kind == UX_PAGEBREAK) continue;
         if (b->kind != UX_LIST_ITEM) {
             depth = -1;
-            id = new_node(t, b->kind == UX_TABLE ? N_TABLE : N_TEXT, b, -1);
+            id = new_node(t, b->kind == UX_TABLE ? N_TABLE : b->kind == UX_PICTURE ? N_PICTURE : N_TEXT, b, -1);
             if (id < -1) return -1;
             continue;
         }
@@ -100,7 +100,7 @@ void ux_tree_free(ux_tree *t)
 void ux_tree_ref(const ux_tree *t, size_t node, char *buf, size_t cap)
 {
     const ux_node *nd = &t->nodes[node];
-    const char *arr = nd->kind == N_TEXT ? "texts" : nd->kind == N_TABLE ? "tables" : "groups";
+    const char *arr = nd->kind == N_TEXT ? "texts" : nd->kind == N_TABLE ? "tables" : nd->kind == N_PICTURE ? "pictures" : "groups";
     snprintf(buf, cap, "#/%s/%zu", arr, nd->idx);
 }
 
@@ -108,6 +108,7 @@ const char *ux_tree_label(const ux_node *nd)
 {
     if (nd->kind == N_GROUP) return "list"; /* enumerated lives on the items */
     if (nd->kind == N_TABLE) return "table";
+    if (nd->kind == N_PICTURE) return "picture";
     switch (nd->b->kind) {
     case UX_HEADING: return nd->b->level <= 1 ? "title" : "section_header";
     case UX_LIST_ITEM: return "list_item";

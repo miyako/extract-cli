@@ -101,6 +101,29 @@ i=0; : > "$T/deep.md"
 while [ $i -lt 200 ]; do printf '%*s- x\n' $((i * 2)) '' >> "$T/deep.md"; i=$((i + 1)); done
 expect_rc 0 "deeply nested md lists" "$EXE" --to json "$T/deep.md"
 
+# encrypted PDF (RC4-128, user password "secret", owner "owner-secret")
+E=$DIR/data/encrypted.pdf
+expect_rc 1 "pdf without password" "$EXE" "$E"
+grep -q 'E_PASSWORD' "$T/err" && grep -q 'password required' "$T/err" && ok || bad "pdf password required"
+expect_rc 1 "pdf wrong password" "$EXE" --password nope "$E"
+grep -q 'wrong password' "$T/err" && ok || bad "pdf wrong password message"
+expect_rc 0 "pdf user password" "$EXE" --password secret "$E"
+grep -q 'caf' "$T/out" && ok || bad "pdf decrypted text"
+expect_rc 0 "pdf owner password" "$EXE" --pdf-password owner-secret "$E"
+grep -q 'hyphenated' "$T/out" && ok || bad "pdf owner-decrypted text"
+"$EXE" --report json "$E" 2>"$T/err" >/dev/null
+grep -q '"code":"E_PASSWORD"' "$T/err" && ok || bad "pdf password json report"
+
+# truncated and damaged PDFs: the xref is rebuilt by scanning
+head -c 2000 "$C/report.pdf" > "$T/trunc.pdf"
+expect_rc 0 "truncated pdf" "$EXE" "$T/trunc.pdf"
+grep -q 'Quarterly Report' "$T/out" && ok || bad "truncated pdf keeps early text"
+sed 's/startxref/startxreX/' "$C/report.pdf" > "$T/noxref.pdf"
+expect_rc 0 "pdf without startxref" "$EXE" "$T/noxref.pdf"
+grep -q 'Outlook' "$T/out" && ok || bad "pdf repaired xref"
+printf '%%PDF-1.4\n%%%%EOF\n' > "$T/empty.pdf"
+expect_rc 1 "pdf without objects" "$EXE" "$T/empty.pdf"
+
 # empty input is fine
 expect_rc 0 "empty input" "$EXE" "$C/empty.txt"
 

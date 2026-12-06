@@ -64,6 +64,10 @@ static void write_node(ux_buf *o, const ux_tree *t, size_t id)
         ux_buf_puts(o, "</table>\n");
         return;
     }
+    if (nd->kind == N_PICTURE) {
+        ux_buf_puts(o, "<figure></figure>\n");
+        return;
+    }
     switch (b->kind) {
     case UX_HEADING: {
         int lv = b->level < 1 ? 1 : b->level > 6 ? 6 : b->level;

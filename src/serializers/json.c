@@ -39,6 +39,55 @@ static void write_common(ux_jw *w, const ux_tree *t, size_t id)
     ux_jw_cstr(w, "body");
 }
 
+/* docling's charspan counts characters (code points) */
+static size_t ux_utf8_count(const char *s, size_t n)
+{
+    size_t k, c = 0;
+    for (k = 0; k < n; k++)
+        if (((unsigned char)s[k] & 0xC0) != 0x80) c++;
+    return c;
+}
+
+static void write_num(ux_jw *w, double v)
+{
+    char tmp[40];
+    double r = (double)(long long)(v * 100.0 + (v < 0 ? -0.5 : 0.5)) / 100.0; /* 2 decimals, as docling */
+    snprintf(tmp, sizeof tmp, "%.2f", r);
+    {
+        /* trim trailing zeros but keep one decimal: 72.0, 766.58 */
+        size_t n = strlen(tmp);
+        while (n > 2 && tmp[n - 1] == '0' && tmp[n - 2] != '.') tmp[--n] = 0;
+    }
+    ux_jw_raw(w, tmp);
+}
+
+static void write_prov(ux_jw *w, const ux_block *b, size_t textlen)
+{
+    ux_jw_key(w, "prov");
+    ux_jw_arr(w);
+    if (b->prov.page && b->prov.has_bbox) {
+        ux_jw_obj(w);
+        ux_jw_key(w, "page_no");
+        ux_jw_uint(w, b->prov.page);
+        ux_jw_key(w, "bbox");
+        ux_jw_obj(w);
+        ux_jw_key(w, "l"); write_num(w, b->prov.l);
+        ux_jw_key(w, "t"); write_num(w, b->prov.t);
+        ux_jw_key(w, "r"); write_num(w, b->prov.r);
+        ux_jw_key(w, "b"); write_num(w, b->prov.b);
+        ux_jw_key(w, "coord_origin");
+        ux_jw_cstr(w, "BOTTOMLEFT");
+        ux_jw_obj_end(w);
+        ux_jw_key(w, "charspan");
+        ux_jw_arr(w);
+        ux_jw_uint(w, 0);
+        ux_jw_uint(w, textlen);
+        ux_jw_arr_end(w);
+        ux_jw_obj_end(w);
+    }
+    ux_jw_arr_end(w);
+}
+
 static void write_text(ux_jw *w, const ux_tree *t, size_t id)
 {
     const ux_node *nd = &t->nodes[id];
@@ -47,9 +96,7 @@ static void write_text(ux_jw *w, const ux_tree *t, size_t id)
     write_common(w, t, id);
     ux_jw_key(w, "label");
     ux_jw_cstr(w, ux_tree_label(nd));
-    ux_jw_key(w, "prov");
-    ux_jw_arr(w);
-    ux_jw_arr_end(w);
+    write_prov(w, b, ux_utf8_count(b->text.p, b->text.n));
     ux_jw_key(w, "orig");
     ux_jw_str(w, b->text.p, b->text.n);
     ux_jw_key(w, "text");
@@ -109,9 +156,7 @@ static void write_table(ux_jw *w, const ux_tree *t, size_t id)
     write_common(w, t, id);
     ux_jw_key(w, "label");
     ux_jw_cstr(w, "table");
-    ux_jw_key(w, "prov");
-    ux_jw_arr(w);
-    ux_jw_arr_end(w);
+    write_prov(w, b, 0);
     ux_jw_key(w, "captions");
     ux_jw_arr(w);
     ux_jw_arr_end(w);
@@ -161,6 +206,29 @@ static void write_root(ux_jw *w, const char *name, const ux_tree *t, int body)
     ux_jw_cstr(w, name);
     ux_jw_key(w, "label");
     ux_jw_cstr(w, "unspecified");
+    ux_jw_obj_end(w);
+}
+
+static void write_picture(ux_jw *w, const ux_tree *t, size_t id)
+{
+    const ux_block *b = t->nodes[id].b;
+    static const char *const empty[] = {"captions", "references", "footnotes", "annotations"};
+    int k;
+    ux_jw_obj(w);
+    write_common(w, t, id);
+    ux_jw_key(w, "label");
+    ux_jw_cstr(w, "picture");
+    write_prov(w, b, 0);
+    for (k = 0; k < 3; k++) {
+        ux_jw_key(w, empty[k]);
+        ux_jw_arr(w);
+        ux_jw_arr_end(w);
+    }
+    ux_jw_key(w, "image");
+    ux_jw_null(w);
+    ux_jw_key(w, empty[3]);
+    ux_jw_arr(w);
+    ux_jw_arr_end(w);
     ux_jw_obj_end(w);
 }
 
@@ -215,6 +283,8 @@ int ux_ser_json(const ux_doc *d, const ux_ser_opts *o, ux_buf *out)
 
     ux_jw_key(&w, "pictures");
     ux_jw_arr(&w);
+    for (i = 0; i < t.n; i++)
+        if (t.nodes[i].kind == N_PICTURE) write_picture(&w, &t, i);
     ux_jw_arr_end(&w);
 
     ux_jw_key(&w, "tables");
@@ -238,8 +308,10 @@ int ux_ser_json(const ux_doc *d, const ux_ser_opts *o, ux_buf *out)
         ux_jw_obj(&w);
         ux_jw_key(&w, "size");
         ux_jw_obj(&w);
-        ux_jw_key(&w, "width"); ux_jw_int(&w, 0);
-        ux_jw_key(&w, "height"); ux_jw_int(&w, 0);
+        ux_jw_key(&w, "width");
+        if (d->page_w) write_num(&w, d->page_w[i - 1]); else ux_jw_int(&w, 0);
+        ux_jw_key(&w, "height");
+        if (d->page_h) write_num(&w, d->page_h[i - 1]); else ux_jw_int(&w, 0);
         ux_jw_obj_end(&w);
         ux_jw_key(&w, "page_no");
         ux_jw_uint(&w, i);

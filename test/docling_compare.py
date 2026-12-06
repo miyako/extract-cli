@@ -38,6 +38,8 @@ def main():
             gt_dir = os.path.join(root, fmt, "groundtruth")
         for name in sorted(os.listdir(src_dir)):
             gt = os.path.join(gt_dir, name + ".md")
+            if not os.path.exists(gt):  # PDF ground truth drops the extension
+                gt = os.path.join(gt_dir, os.path.splitext(name)[0] + ".md")
             if not os.path.exists(gt):
                 continue
             p = subprocess.run([exe, "--to", "md", "--output-file", "-", os.path.join(src_dir, name)],

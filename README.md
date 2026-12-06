@@ -19,7 +19,8 @@ docling-compatibility goal from [`docs/specs/claude.md`](docs/specs/claude.md).
 | --- | --- |
 | Input: txt, md, html, csv/tsv | done (built-in parsers, no dependencies) |
 | Input: docx, xlsx/xlsm, pptx | done (built-in ZIP, DEFLATE and XML readers) |
-| Input: pdf, doc/xls/ppt/msg, eml/mhtml, rtf | detected by content, parsing in progress (P1) |
+| Input: pdf | done (built-in: xref repair, RC4/AES encryption, fonts and CMaps, layout analysis; no OCR or table models) |
+| Input: doc/xls/ppt/msg, eml/mhtml, rtf | detected by content, parsing in progress (P1) |
 | Input: odf, epub | detected by content, parsing planned |
 | Output: md, json, text, html | done |
 | Output: yaml, doctags, chunks | planned (P1/P2) |
@@ -89,7 +90,9 @@ JSON report format and the known differences from docling.
 - `test/docling_compare.py` — scores Markdown output against docling's
   own ground truth for its test documents (`docx xlsx pptx ...`).
 - `test/tools/gen_office.py` — regenerates the Office samples in the
-  corpus (needs python-docx, openpyxl, python-pptx).
+  corpus (needs python-docx, openpyxl, python-pptx); `gen_pdf.py` writes
+  the PDF samples by hand (pypdf only for the encrypted one);
+  `gen_pdf_tables.py` regenerates the glyph list and font tables.
 - `test/fuzz/` — a libFuzzer harness over all parsers and writers, plus a
   standalone mutation driver for machines without libFuzzer.
 

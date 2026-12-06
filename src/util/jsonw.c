@@ -128,6 +128,12 @@ void ux_jw_bool(ux_jw *w, int v)
     ux_buf_puts(w->out, v ? "true" : "false");
 }
 
+void ux_jw_raw(ux_jw *w, const char *literal)
+{
+    pre_value(w);
+    ux_buf_puts(w->out, literal);
+}
+
 void ux_jw_null(ux_jw *w)
 {
     pre_value(w);

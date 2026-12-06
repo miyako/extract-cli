@@ -20,7 +20,7 @@ are read in sorted order; entries whose names start with `.` are skipped;
 | `--output-file PATH` | exact output path, one source and one `--to` only; `-` is stdout | — |
 | `-r`, `--recursive` | walk subdirectories | off |
 | `--charset NAME` | charset for text inputs: `utf-8`, `utf-16le`, `utf-16be`, `utf-32le`, `utf-32be`, `windows-1252`, `iso-8859-1`, `us-ascii` | auto |
-| `--password PW`, `--pdf-password PW` | password for encrypted inputs (reserved for P1 parsers) | — |
+| `--password PW`, `--pdf-password PW` | password for encrypted PDFs (user or owner password) | — |
 | `--max-bytes N` | reject inputs larger than N bytes | 536870912 |
 | `--max-depth N` | nesting cap for container formats | 64 |
 | `--report text\|json` | per-file diagnostics on stderr | `text` |
@@ -81,6 +81,7 @@ JSON line:
 | csv | `.csv`/`.tsv` text | RFC 4180 quoting; delimiter sniffed from `,` `;` tab `|`; first row is the header |
 | docx | ZIP with `word/document.xml` | Title and Heading *n* styles (and `outlineLvl`, `basedOn` chains) become headings; numbering definitions and `List …` styles give bullet/numbered lists with depth; tables with `gridSpan`/`vMerge` (nested tables are flattened into their cell); tabs and line breaks kept; deleted revisions, field codes and `mc:Fallback` skipped |
 | xlsx/xlsm | ZIP with `xl/workbook.xml` | one heading per sheet, then one table per connected region of non-empty cells (as docling splits sheets); shared and inline strings, booleans, errors, numbers formatted like Excel's General, dates and times from built-in and custom number formats (1900 and 1904 systems); merged cells repeat their value |
+| pdf | `%PDF-` in the first 1 KiB | the text layer, laid out without models: see below |
 | pptx | ZIP with `ppt/presentation.xml` | slides in presentation order; title placeholders become headings (the first slide's centred title is the document title); body placeholders and bulleted paragraphs become list items with their level; tables with merges |
 
 Text decoding: a BOM always wins; then `--charset`; then BOM-less UTF-16
@@ -93,8 +94,47 @@ never expands DTD entities. Encrypted (CFB-wrapped) Office files report
 `E_PASSWORD`. Decompressed parts are capped at 200 × the input size
 (at least 64 MiB) and `--max-bytes`.
 
-Detected but not yet parsed (exit 1, `E_FMT`): pdf, odf, epub, cfb
+Detected but not yet parsed (exit 1, `E_FMT`): odf, epub, cfb
 (doc/xls/ppt/msg), rtf, email (eml/mhtml), other zip.
+
+### PDF
+
+The PDF reader is built in (no PDFium or other library):
+
+- **Objects**: cross-reference tables and streams, hybrid files, object
+  streams, incremental updates; a damaged or missing cross-reference
+  table is rebuilt by scanning for objects. Filters: Flate, LZW (with
+  PNG/TIFF predictors), ASCIIHex, ASCII85, RunLength; image codecs are
+  not decoded.
+- **Encryption**: the standard security handler, RC4 40–128 bit,
+  AES-128 and AES-256 (revisions 2–6), with the user or the owner
+  password. A missing or wrong password is `E_PASSWORD`; files with an
+  empty user password open without one.
+- **Text**: ToUnicode CMaps, simple-font encodings (standard, WinAnsi,
+  MacRoman, PDFDoc, Symbol, Differences, the built-in encoding of
+  embedded Type 1 programs) through the Adobe Glyph List, composite fonts
+  with Identity, UCS-2/UTF-16 or embedded CMaps, Type 3 fonts, form
+  XObjects, the standard 14 font widths when a font has none. Ligatures
+  (U+FB00–FB06) are written as letters.
+- **Layout**: glyphs are grouped into lines; running headers, footers and
+  page numbers (repeated at the page edges, or tagged as pagination
+  artifacts) are dropped; reading order comes from a recursive XY-cut
+  that follows column gutters; paragraphs break on vertical gaps, font
+  changes, indents and list markers, and a hyphen at a line end is joined
+  (`high-` + `quality` → `highquality`, as docling does). Lines in
+  right-to-left scripts are reordered from visual to logical order;
+  pages whose text mostly runs vertically are laid out in a turned frame.
+- **Classes**: headings (larger or bold short paragraphs, written as
+  docling's section headers, `##`), list items (bullets stripped; `1.`
+  numbered; `(a)` and `[1]` kept in the text), monospaced blocks as code,
+  images and figure-like form XObjects as pictures (`<!-- image -->`;
+  text drawn on them is dropped, as in docling).
+- **JSON** carries `prov` (page and bottom-left bounding box) for every
+  item and the page sizes.
+
+Not done: OCR of scanned pages (a document without a text layer converts
+with a warning and no text), table structure (table text comes out as
+paragraphs), form field values, annotations.
 
 ## Output formats
 
@@ -146,7 +186,14 @@ compatibility and another spec's choice conflicted, docling won:
 - Table cells repeat spanned text in every grid position and report
   `row_span`/`col_span` as 1.
 - Block quotes have no docling label; they are written as `text` items.
-- `prov` is empty for all current (non-paged) formats, as in docling.
+- `prov` is empty for non-paged formats, as in docling; PDF items carry
+  the page and a bounding box.
+- PDF: docling uses layout and table-structure models; extract uses
+  geometry only. Tables are not reconstructed, heading detection relies
+  on font size and weight, and figure text is only removed for images
+  and small-text form XObjects (vector drawings keep their labels).
+  `test/docling_compare.py ... pdf` scores the difference (mean 84 of 100
+  on docling's own test PDFs).
 - Charts, images, comments, headers/footers and footnotes in Office files
   are not extracted yet; docling turns some charts into tables.
 - Checkbox list items and East Asian list numbering are rendered as plain

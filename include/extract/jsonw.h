@@ -33,6 +33,7 @@ void ux_jw_int(ux_jw *w, long long v);
 void ux_jw_uint(ux_jw *w, unsigned long long v);
 void ux_jw_bool(ux_jw *w, int v);
 void ux_jw_null(ux_jw *w);
+void ux_jw_raw(ux_jw *w, const char *literal); /* a pre-formatted number */
 /* {"$ref": ref} */
 void ux_jw_ref(ux_jw *w, const char *ref);
 

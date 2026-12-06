@@ -5,7 +5,7 @@
 #include <stddef.h>
 #include "extract/doc.h"
 
-typedef enum { N_TEXT, N_TABLE, N_GROUP } ux_node_kind;
+typedef enum { N_TEXT, N_TABLE, N_GROUP, N_PICTURE } ux_node_kind;
 
 typedef struct {
     ux_node_kind    kind;
@@ -23,7 +23,7 @@ typedef struct {
     size_t   n, cap;
     size_t  *body;
     size_t   n_body, cap_body;
-    size_t   n_texts, n_tables, n_groups;
+    size_t   n_texts, n_tables, n_groups, n_pictures;
 } ux_tree;
 
 int  ux_tree_build(const ux_doc *d, ux_tree *t); /* 0 ok, -1 OOM */

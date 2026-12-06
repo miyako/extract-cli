@@ -25,13 +25,16 @@ typedef enum {
     UX_TABLE,
     UX_CODE,
     UX_QUOTE,
-    UX_PAGEBREAK  /* page / slide / sheet boundary                     */
+    UX_PAGEBREAK, /* page / slide / sheet boundary                     */
+    UX_PICTURE    /* an image or figure; no text of its own            */
 } ux_kind;
 
 typedef struct {
     size_t page;       /* 1-based page/slide/sheet, 0 = unknown */
     size_t char_start; /* byte offset into the decoded source, UX_NOPOS */
     size_t char_len;
+    int    has_bbox;   /* l, t, r, b are set (paged formats) */
+    double l, t, r, b; /* bounding box, PDF units, origin bottom-left */
 } ux_prov;
 
 typedef struct {
@@ -60,6 +63,7 @@ typedef struct {
     ux_block   *head, *tail;
     size_t      n_blocks;
     size_t      n_pages;  /* 0 if the format has no pages */
+    double     *page_w, *page_h; /* n_pages sizes in PDF units, or NULL */
     ux_warning *warnings;
     size_t      n_warnings, cap_warnings;
     unsigned    next_list_id;

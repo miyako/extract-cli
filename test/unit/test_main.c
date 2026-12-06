@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "extract/extract.h"
+#include "extract/crypto.h"
 #include "extract/xml.h"
 #include "extract/zip.h"
 
@@ -289,6 +290,101 @@ static int parse(const char *fmt, const char *src, ux_doc *d)
     return ux_parse((const uint8_t *)src, strlen(src), NULL, ux_format_by_name(fmt), &o, d, &e);
 }
 
+static int hex_eq(const uint8_t *p, size_t n, const char *hex)
+{
+    size_t i;
+    char tmp[3];
+    for (i = 0; i < n; i++) {
+        snprintf(tmp, sizeof tmp, "%02x", p[i]);
+        if (memcmp(tmp, hex + 2 * i, 2)) return 0;
+    }
+    return hex[2 * n] == 0;
+}
+
+static void test_crypto(void)
+{
+    uint8_t o[64], k[32], pt[16], ct[16], bk[16], iv[16], buf[32];
+    ux_aes a;
+    ux_rc4 r;
+    int i;
+    ux_md5((const uint8_t *)"abc", 3, o);
+    CHECK(hex_eq(o, 16, "900150983cd24fb0d6963f7d28e17f72"));
+    ux_md5((const uint8_t *)"", 0, o);
+    CHECK(hex_eq(o, 16, "d41d8cd98f00b204e9800998ecf8427e"));
+    ux_sha384((const uint8_t *)"abc", 3, o);
+    CHECK(hex_eq(o, 48, "cb00753f45a35e8bb5a03d699ac65007272c32ab0eded1631a8b605a43ff5bed8086072ba1e7cc2358baeca134c825a7"));
+    ux_sha512((const uint8_t *)"abc", 3, o);
+    CHECK(hex_eq(o, 64, "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a"
+                        "2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f"));
+    /* FIPS-197 appendix C */
+    for (i = 0; i < 32; i++) k[i] = (uint8_t)i;
+    for (i = 0; i < 16; i++) pt[i] = (uint8_t)(i * 0x11);
+    CHECK(ux_aes_init(&a, k, 16) == 0);
+    ux_aes_encrypt_block(&a, pt, ct);
+    CHECK(hex_eq(ct, 16, "69c4e0d86a7b0430d8cdb78070b4c55a"));
+    ux_aes_decrypt_block(&a, ct, bk);
+    CHECK(!memcmp(bk, pt, 16));
+    CHECK(ux_aes_init(&a, k, 32) == 0);
+    ux_aes_encrypt_block(&a, pt, ct);
+    CHECK(hex_eq(ct, 16, "8ea2b7ca516745bfeafc49904b496089"));
+    CHECK(ux_aes_init(&a, k, 15) != 0);
+    /* CBC round trip */
+    for (i = 0; i < 32; i++) buf[i] = (uint8_t)(i * 7);
+    memset(iv, 9, 16);
+    ux_aes_cbc_encrypt(&a, iv, buf, 32);
+    memset(iv, 9, 16);
+    ux_aes_cbc_decrypt(&a, iv, buf, 32);
+    for (i = 0; i < 32 && buf[i] == (uint8_t)(i * 7); i++) {}
+    CHECK(i == 32);
+    memcpy(buf, "Plaintext", 9);
+    ux_rc4_init(&r, (const uint8_t *)"Key", 3);
+    ux_rc4_crypt(&r, buf, 9);
+    CHECK(hex_eq(buf, 9, "bbf316e8d940af0ad3"));
+}
+
+static void test_pdf(void)
+{
+    /* no xref table and no startxref: the parser rebuilds it by scanning */
+    static const char src[] =
+        "%PDF-1.4\n"
+        "1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n"
+        "2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n"
+        "3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R "
+        "/Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> >> endobj\n"
+        "4 0 obj << /Length 9999 >> stream\n"
+        "BT /F2 20 Tf 50 700 Td (Big Title) Tj ET\n"
+        "BT /F1 10 Tf 50 650 Td (First line of text that is long enough to be body) Tj "
+        "0 -12 Td (second line with a hyphen-) Tj 0 -12 Td (ated word.) Tj ET\n"
+        "BT /F1 10 Tf 50 600 Td <95> Tj 12 0 Td (bullet item) Tj ET\n"
+        "BT /F1 10 Tf 50 585 Td [(caf) 20 (\\351)] TJ ET\n"
+        "endstream endobj\n"
+        "5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> endobj\n"
+        "6 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >> endobj\n"
+        "trailer << /Root 1 0 R >>\n";
+    ux_doc d;
+    ux_block *b;
+    CHECK(parse("pdf", src, &d) == 0);
+    CHECK(d.n_pages == 1 && d.page_w && d.page_w[0] == 600 && d.page_h[0] == 800);
+    b = nth(&d, 0);
+    CHECK(b && b->kind == UX_HEADING && !strcmp(b->text.p, "Big Title"));
+    CHECK(b && b->prov.page == 1 && b->prov.has_bbox && b->prov.l == 50 && b->prov.t > b->prov.b);
+    b = nth(&d, 1);
+    CHECK(b && b->kind == UX_PARAGRAPH &&
+          !strcmp(b->text.p, "First line of text that is long enough to be body second line with a hyphenated word."));
+    b = nth(&d, 2);
+    CHECK(b && b->kind == UX_LIST_ITEM && !b->ordered && !strcmp(b->text.p, "bullet item"));
+    b = nth(&d, 3);
+    CHECK(b && b->kind == UX_PARAGRAPH && !strcmp(b->text.p, "caf\xc3\xa9"));
+    ux_doc_free(&d);
+    /* encrypted without a password, and garbage */
+    CHECK(parse("pdf", "%PDF-1.4\ntrailer << /Root 1 0 R /Encrypt << /Filter /Standard /V 1 /R 2 "
+                       "/O (aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa) /U (bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb) /P -4 >> >>\n"
+                       "1 0 obj << /Type /Catalog >> endobj\n", &d) == UX_E_PASSWORD);
+    ux_doc_free(&d);
+    CHECK(parse("pdf", "%PDF-1.7\n%%EOF\n", &d) == UX_E_FMT);
+    ux_doc_free(&d);
+}
+
 static void test_md(void)
 {
     ux_doc d;
@@ -378,6 +474,8 @@ int main(void)
     test_detect();
     test_zip_inflate();
     test_xml();
+    test_crypto();
+    test_pdf();
     test_md();
     test_html();
     test_csv_txt();

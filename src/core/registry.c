@@ -24,7 +24,7 @@ static const ux_format formats[] = {
     {"md", "text/markdown", ext_md, ux_parse_md, "Markdown (CommonMark blocks + GFM tables)"},
     {"html", "text/html", ext_html, ux_parse_html, "HTML / XHTML"},
     {"csv", "text/csv", ext_csv, ux_parse_csv, "CSV / TSV (delimiter sniffed)"},
-    {"pdf", "application/pdf", ext_pdf, NULL, "PDF (planned: PDFium)"},
+    {"pdf", "application/pdf", ext_pdf, ux_parse_pdf, "PDF (text layer: layout analysis, encryption, no OCR)"},
     {"docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", ext_docx, ux_parse_docx, "Word OOXML (headings, lists, tables)"},
     {"xlsx", "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", ext_xlsx, ux_parse_xlsx, "Excel OOXML (one table per sheet, dates)"},
     {"pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation", ext_pptx, ux_parse_pptx, "PowerPoint OOXML (slide titles, bullets, tables)"},

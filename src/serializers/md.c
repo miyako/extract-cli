@@ -211,6 +211,13 @@ static void write_node(w_ctx *c, const ux_tree *t, size_t id, int indent, int fi
         write_table_md(c, b); /* docling's text export keeps pipe tables too */
         return;
     }
+    if (nd->kind == N_PICTURE) { /* docling: a placeholder in Markdown, nothing in text */
+        if (!c->text_mode) {
+            sep_block(c);
+            ux_buf_puts(c->out, "<!-- image -->");
+        }
+        return;
+    }
     switch (b->kind) {
     case UX_LIST_ITEM:
         /* first item of a top-level list starts a block; others a line */

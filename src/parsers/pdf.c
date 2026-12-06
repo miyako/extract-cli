@@ -1,0 +1,1436 @@
+/* pdf.c - PDF to IR: page tree, then layout analysis without models.
+ *
+ *   runs (pdf_text.c) -> lines: runs grouped by vertical overlap, split at
+ *   wide gaps -> furniture: page numbers and running headers/footers
+ *   repeated across pages are dropped -> reading order: recursive XY-cut
+ *   that prefers column gutters -> paragraphs: breaks on vertical gaps,
+ *   font changes, indents and list markers, hyphenated line ends joined ->
+ *   classes: headings by size/weight against the body font, list items
+ *   by marker, monospaced blocks as code, images as pictures.
+ *
+ * Output follows docling's conventions for PDFs: every heading is a
+ * section header, list bullets are stripped, page breaks are kept in the
+ * IR only, and prov carries the page and a bottom-left bounding box. */
+#include <math.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include "common.h"
+#include "extract/utf.h"
+#include "pdf_internal.h"
+
+#define MAX_PAGES 100000
+
+static int cmp_dbl(const void *a, const void *b)
+{
+    double x = *(const double *)a, y = *(const double *)b;
+    return x < y ? -1 : x > y;
+}
+
+/* ------------------------------------------------------------ page tree */
+
+typedef struct {
+    pdf_obj    *page, *res;
+    pdf_pagebox box;
+} pg;
+
+typedef struct {
+    pg    *v;
+    size_t n, cap;
+} pglist;
+
+static int read_box(pdf *p, pdf_obj *a, pdf_pagebox *b)
+{
+    double v[4];
+    int k;
+    if (!a || a->t != PO_ARR || a->u.a.n < 4) return 0;
+    for (k = 0; k < 4; k++)
+        if (!pdf_num(pdf_res(p, a->u.a.v[k]), &v[k])) return 0;
+    b->llx = v[0] < v[2] ? v[0] : v[2];
+    b->urx = v[0] < v[2] ? v[2] : v[0];
+    b->lly = v[1] < v[3] ? v[1] : v[3];
+    b->ury = v[1] < v[3] ? v[3] : v[1];
+    return b->urx - b->llx > 1 && b->ury - b->lly > 1;
+}
+
+static void walk_pages(pdf *p, pdf_obj *node, pdf_obj *res, pdf_pagebox media, int has_crop, pdf_pagebox crop,
+                       int rotate, int depth, pglist *out)
+{
+    pdf_obj *kids, *r;
+    pdf_pagebox b;
+    if (!node || node->t != PO_DICT || depth > 64 || out->n >= MAX_PAGES) return;
+    r = pdf_dget(p, node, "Resources");
+    if (r && r->t == PO_DICT) res = r;
+    if (read_box(p, pdf_dget(p, node, "MediaBox"), &b)) media = b;
+    if (read_box(p, pdf_dget(p, node, "CropBox"), &b)) {
+        crop = b;
+        has_crop = 1;
+    }
+    {
+        pdf_obj *ro = pdf_dget(p, node, "Rotate");
+        if (ro && ro->t == PO_INT) rotate = (int)(((ro->u.i % 360) + 360) % 360);
+    }
+    kids = pdf_dget(p, node, "Kids");
+    if (kids && kids->t == PO_ARR && !pdf_is_name(pdf_dget(p, node, "Type"), "Page")) {
+        size_t i;
+        for (i = 0; i < kids->u.a.n; i++) {
+            pdf_obj *kid = pdf_res(p, kids->u.a.v[i]);
+            if (kid == node) continue;
+            walk_pages(p, kid, res, media, has_crop, crop, rotate, depth + 1, out);
+        }
+        return;
+    }
+    if (out->n == out->cap) {
+        size_t nc = out->cap ? out->cap * 2 : 16;
+        pg *nv = (pg *)realloc(out->v, nc * sizeof *nv);
+        if (!nv) return;
+        out->v = nv;
+        out->cap = nc;
+    }
+    {
+        pg *e = &out->v[out->n++];
+        size_t i;
+        e->page = node;
+        e->res = res;
+        e->box = media;
+        if (has_crop) { /* the crop box, clipped to the media box */
+            e->box.llx = crop.llx > media.llx ? crop.llx : media.llx;
+            e->box.lly = crop.lly > media.lly ? crop.lly : media.lly;
+            e->box.urx = crop.urx < media.urx ? crop.urx : media.urx;
+            e->box.ury = crop.ury < media.ury ? crop.ury : media.ury;
+            if (e->box.urx - e->box.llx < 1 || e->box.ury - e->box.lly < 1) e->box = media;
+        }
+        e->box.rotate = (rotate / 90) * 90;
+        /* the same page object reached twice (a cycle through Kids) */
+        for (i = 0; i + 1 < out->n; i++)
+            if (out->v[i].page == node) {
+                out->n--;
+                break;
+            }
+    }
+}
+
+static void find_pages(pdf *p, pglist *out)
+{
+    pdf_obj *root = pdf_dget(p, p->trailer, "Root");
+    pdf_pagebox media = {0, 0, 612, 792, 0};
+    walk_pages(p, pdf_dget(p, root, "Pages"), NULL, media, 0, media, 0, 0, out);
+    if (!out->n) { /* broken page tree: every /Type /Page object in order */
+        size_t k;
+        for (k = 1; k < p->nx && out->n < MAX_PAGES; k++) {
+            pdf_obj *o;
+            if (!p->x[k].type) continue;
+            o = pdf_get(p, (uint32_t)k);
+            if (o && o->t == PO_DICT && pdf_is_name(pdf_dget_raw(o, "Type"), "Page"))
+                walk_pages(p, o, NULL, media, 0, media, 0, 0, out);
+        }
+    }
+}
+
+/* ---------------------------------------------------------------- lines */
+
+enum { MK_NONE, MK_BULLET, MK_NUMBER, MK_KEEP };
+
+typedef struct {
+    double x0, y0, x1, y1;
+    double size, base;
+    int    rtl;         /* right-to-left script: pieces order right to left */
+    size_t off, n;      /* text in lay.text */
+    size_t nchars;
+    int    bold, italic, mono; /* every run of the line */
+    size_t page;
+    int    furniture;
+    int    marker;      /* list marker at the start */
+    size_t mk_len;      /* bytes of the marker (with its space) to strip */
+} pline;
+
+typedef struct {
+    pline  *v;
+    size_t  n, cap;
+    ux_buf  text;
+    /* per page: first line index, image boxes, size */
+    size_t *page_first;
+    double (*img)[4];
+    size_t *img_page;
+    size_t  nimg, capimg;
+    double *pw, *ph;    /* page size in the layout frame */
+    double *dw, *dh;    /* display page size */
+    int    *turn;
+    size_t  npages;
+    /* size histogram (half points) weighted by characters */
+    double  hist[400];
+} layout;
+
+static int is_bullet_cp(uint32_t cp)
+{
+    switch (cp) {
+    case 0x2022: case 0x00B7: case 0x25AA: case 0x25AB: case 0x25CF: case 0x25CB: case 0x25A0:
+    case 0x25A1: case 0x25E6: case 0x2023: case 0x2043: case 0x2219: case 0x27A2: case 0x2713:
+    case 0x2714: case 0x2756: case 0x25C6: case 0x25C7: case 0x2666: case 0x25BA: case 0x25B6:
+    case 0x2192: case 0xF0B7: case 0xF0A7: case 0xF0D8: case 0xF076: case 0x2013: case '-': case '*':
+    case 0x2014: case 0x25AC: case 0x2794: case 0x27A4: case 0x2B24: case 0x29BF:
+        return 1;
+    default:
+        return 0;
+    }
+}
+
+/* Classify the start of a line as a list marker. */
+static void detect_marker(pline *l, const char *s)
+{
+    size_t n = l->n, k = 0, d = 0;
+    uint32_t cp;
+    size_t used = ux_utf8_next((const uint8_t *)s, n, &cp);
+    l->marker = MK_NONE;
+    l->mk_len = 0;
+    if (!n) return;
+    if (is_bullet_cp(cp) && used < n && s[used] == ' ') {
+        /* "- " alone is too common in prose; it needs a following letter */
+        l->marker = MK_BULLET;
+        l->mk_len = used + 1;
+        return;
+    }
+    /* "12. " or "12) " -> numbered; "(a) " "[1] " "a) " "iv. " -> kept */
+    while (k < n && k < 4 && s[k] >= '0' && s[k] <= '9') k++, d++;
+    if (d && k + 1 < n && (s[k] == '.' || s[k] == ')') && s[k + 1] == ' ') {
+        if (k + 2 < n && !(s[k + 2] >= '0' && s[k + 2] <= '9')) { /* not "1. 5 m" */
+            l->marker = MK_NUMBER;
+            l->mk_len = k + 2;
+        }
+        return;
+    }
+    if ((s[0] == '(' || s[0] == '[') && n > 3) {
+        char close = s[0] == '(' ? ')' : ']';
+        for (k = 1; k < n && k < 6; k++)
+            if (s[k] == close) break;
+        if (k < n && k < 6 && k > 1 && k + 1 < n && s[k + 1] == ' ') {
+            size_t q;
+            int ok = 1;
+            for (q = 1; q < k; q++) {
+                char c = s[q];
+                if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z'))) ok = 0;
+            }
+            if (ok) l->marker = MK_KEEP;
+        }
+    }
+}
+
+/* ------------------------------------------------------------------ bidi */
+
+static int cp_rtl(uint32_t c)
+{
+    return (c >= 0x0590 && c <= 0x08FF) || (c >= 0xFB1D && c <= 0xFDFF) || (c >= 0xFE70 && c <= 0xFEFF) ||
+           (c >= 0x10800 && c <= 0x10FFF) || (c >= 0x1E800 && c <= 0x1EFFF);
+}
+
+static int cp_ltr_strong(uint32_t c)
+{
+    return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
+           (c >= 0xC0 && c < 0x0590 && c != 0xD7 && c != 0xF7) || (c >= 0x0900 && c < 0x2000) ||
+           (c >= 0x3000 && c < 0xFB1D) || c >= 0x20000;
+}
+
+static uint32_t mirror(uint32_t c)
+{
+    switch (c) {
+    case '(': return ')';
+    case ')': return '(';
+    case '[': return ']';
+    case ']': return '[';
+    case '{': return '}';
+    case '}': return '{';
+    case '<': return '>';
+    case '>': return '<';
+    case 0xAB: return 0xBB;
+    case 0xBB: return 0xAB;
+    default: return c;
+    }
+}
+
+/* Text drawn right to left reaches us in visual order. For a line whose
+ * letters are mostly RTL: reverse the order of runs, reverse characters
+ * inside RTL runs (mirroring brackets) and keep LTR runs (Latin words,
+ * numbers) as they are. Returns 1 if the line was converted. */
+static int bidi_line(ux_buf *text, size_t off)
+{
+    size_t n = text->n - off, k = 0, m = 0, i, nrtl = 0, nltr = 0;
+    uint32_t *cp;
+    unsigned char *ltr;
+    if (!n) return 0;
+    cp = (uint32_t *)malloc(n * sizeof *cp);
+    ltr = (unsigned char *)malloc(n);
+    if (!cp || !ltr) {
+        free(cp);
+        free(ltr);
+        return 0;
+    }
+    while (k < n) {
+        uint32_t c;
+        size_t u = ux_utf8_next((const uint8_t *)text->p + off + k, n - k, &c);
+        k += u ? u : 1;
+        cp[m++] = c;
+        if (cp_rtl(c)) nrtl++;
+        else if (cp_ltr_strong(c)) nltr++;
+    }
+    if (nrtl == 0 || nrtl * 2 < nltr) {
+        free(cp);
+        free(ltr);
+        return 0;
+    }
+    /* LTR runs: from a strong LTR char to the last one before an RTL char;
+     * neutrals between LTR chars (e.g. "3.14", "R & D") stay in the run */
+    for (i = 0; i < m; i++) ltr[i] = 0;
+    for (i = 0; i < m;) {
+        size_t j, last;
+        if (!cp_ltr_strong(cp[i])) {
+            i++;
+            continue;
+        }
+        last = i;
+        for (j = i; j < m && !cp_rtl(cp[j]); j++)
+            if (cp_ltr_strong(cp[j])) last = j;
+        for (j = i; j <= last; j++) ltr[j] = 1;
+        i = last + 1;
+    }
+    text->n = off;
+    for (i = m; i > 0;) {
+        if (ltr[i - 1]) { /* an LTR run, written forwards */
+            size_t e = i, s2 = i;
+            while (s2 > 0 && ltr[s2 - 1]) s2--;
+            for (k = s2; k < e; k++) ux_utf8_put(text, cp[k]);
+            i = s2;
+        } else {
+            ux_utf8_put(text, mirror(cp[i - 1]));
+            i--;
+        }
+    }
+    free(cp);
+    free(ltr);
+    return 1;
+}
+
+typedef struct {
+    size_t *v;
+    size_t  n, cap;
+} idxv;
+
+static int idx_push(idxv *a, size_t x)
+{
+    if (a->n == a->cap) {
+        size_t nc = a->cap ? a->cap * 2 : 8;
+        size_t *nv = (size_t *)realloc(a->v, nc * sizeof *nv);
+        if (!nv) return -1;
+        a->v = nv;
+        a->cap = nc;
+    }
+    a->v[a->n++] = x;
+    return 0;
+}
+
+static const pdf_runs *g_runs; /* qsort context (single-threaded use) */
+
+static int cmp_run_y(const void *a, const void *b)
+{
+    const pdf_run *x = &g_runs->v[*(const size_t *)a], *y = &g_runs->v[*(const size_t *)b];
+    double cx = (x->y0 + x->y1) / 2, cy = (y->y0 + y->y1) / 2;
+    if (cx > cy) return -1;
+    if (cx < cy) return 1;
+    return x->x0 < y->x0 ? -1 : x->x0 > y->x0;
+}
+
+static int cmp_run_x(const void *a, const void *b)
+{
+    const pdf_run *x = &g_runs->v[*(const size_t *)a], *y = &g_runs->v[*(const size_t *)b];
+    if (x->x0 < y->x0) return -1;
+    if (x->x0 > y->x0) return 1;
+    return x->seq - y->seq;
+}
+
+static int emit_line(layout *L, const pdf_runs *R, const size_t *ix, size_t n, size_t page)
+{
+    pline l;
+    size_t i, prev = (size_t)-1;
+    double wsum = 0, ssum = 0, bsum = 0;
+    int bold = 1, italic = 1, mono = 1;
+    memset(&l, 0, sizeof l);
+    l.off = L->text.n;
+    l.page = page;
+    l.x0 = l.y0 = 1e30;
+    l.x1 = l.y1 = -1e30;
+    for (i = 0; i < n; i++) {
+        const pdf_run *r = &R->v[ix[i]];
+        if (prev != (size_t)-1) {
+            const pdf_run *q = &R->v[prev];
+            double gap = r->x0 - q->x1, sz = r->size > q->size ? r->size : q->size;
+            /* the same text drawn twice slightly offset (fake bold, shadow) */
+            if (r->n == q->n && !memcmp(R->text.p + r->off, R->text.p + q->off, r->n) &&
+                fabs(r->x0 - q->x0) < 0.3 * sz && fabs(r->base - q->base) < 0.3 * sz)
+                continue;
+            if (gap > 0.11 * sz || (r->sp && gap > -0.25 * sz)) ux_buf_putc(&L->text, ' ');
+        }
+        ux_buf_put(&L->text, R->text.p + r->off, r->n);
+        if (r->x0 < l.x0) l.x0 = r->x0;
+        if (r->x1 > l.x1) l.x1 = r->x1;
+        if (r->y0 < l.y0) l.y0 = r->y0;
+        if (r->y1 > l.y1) l.y1 = r->y1;
+        wsum += (double)r->n;
+        ssum += r->size * (double)r->n;
+        bsum += r->base * (double)r->n;
+        bold &= r->bold;
+        italic &= r->italic;
+        mono &= r->mono;
+        prev = ix[i];
+    }
+    /* collapse doubled spaces, trim */
+    {
+        size_t k, w = l.off;
+        int sp = 1;
+        for (k = l.off; k < L->text.n; k++) {
+            char c = L->text.p[k];
+            if (c == ' ') {
+                if (sp) continue;
+                sp = 1;
+            } else sp = 0;
+            L->text.p[w++] = c;
+        }
+        while (w > l.off && L->text.p[w - 1] == ' ') w--;
+        L->text.n = w;
+    }
+    l.rtl = bidi_line(&L->text, l.off);
+    l.n = L->text.n - l.off;
+    if (!l.n || wsum <= 0) {
+        L->text.n = l.off;
+        return 0;
+    }
+    l.size = ssum / wsum;
+    l.base = bsum / wsum;
+    l.bold = bold;
+    l.italic = italic;
+    l.mono = mono;
+    {
+        size_t k;
+        for (k = 0; k < l.n; k++)
+            if (((unsigned char)L->text.p[l.off + k] & 0xC0) != 0x80) l.nchars++;
+    }
+    detect_marker(&l, L->text.p + l.off);
+    if (L->n == L->cap) {
+        size_t nc = L->cap ? L->cap * 2 : 256;
+        pline *nv = (pline *)realloc(L->v, nc * sizeof *nv);
+        if (!nv) return -1;
+        L->v = nv;
+        L->cap = nc;
+    }
+    L->v[L->n++] = l;
+    {
+        int bin = (int)(l.size * 2 + 0.5);
+        if (bin >= 0 && bin < 400) L->hist[bin] += (double)l.nchars;
+    }
+    return 0;
+}
+
+/* Group horizontal runs into lines: vertical overlap, then split at gaps
+ * wider than a column gutter could be. */
+static int build_lines(layout *L, const pdf_runs *R, size_t page)
+{
+    size_t *ord, i, nl = 0, capl = 0;
+    idxv *lines = NULL;
+    int rc = 0;
+    if (!R->n) return 0;
+    ord = (size_t *)malloc(R->n * sizeof *ord);
+    if (!ord) return -1;
+    for (i = 0; i < R->n; i++) ord[i] = i;
+    g_runs = R;
+    qsort(ord, R->n, sizeof *ord, cmp_run_y);
+    for (i = 0; i < R->n; i++) {
+        const pdf_run *r = &R->v[ord[i]];
+        size_t best = (size_t)-1, k, look;
+        double best_ov = 0, rh = r->y1 - r->y0;
+        if (r->dir_x < 0.95) continue; /* only left-to-right horizontal text */
+        look = nl > 6 ? nl - 6 : 0;
+        for (k = nl; k > look; k--) {
+            idxv *ln = &lines[k - 1];
+            const pdf_run *f = &R->v[ln->v[0]];
+            double lo, hi, ov, fh = f->y1 - f->y0, mh;
+            /* the line's vertical extent is its first (seed) run's */
+            lo = r->y0 > f->y0 ? r->y0 : f->y0;
+            hi = r->y1 < f->y1 ? r->y1 : f->y1;
+            ov = hi - lo;
+            mh = rh < fh ? rh : fh;
+            if (mh <= 0) continue;
+            if (ov >= 0.5 * mh && ov > best_ov && r->size > 0.4 * f->size && r->size < 2.5 * f->size) {
+                best_ov = ov;
+                best = k - 1;
+            }
+        }
+        if (best == (size_t)-1) {
+            if (nl == capl) {
+                size_t nc = capl ? capl * 2 : 64;
+                idxv *nv = (idxv *)realloc(lines, nc * sizeof *nv);
+                if (!nv) {
+                    rc = -1;
+                    goto out;
+                }
+                lines = nv;
+                capl = nc;
+            }
+            memset(&lines[nl], 0, sizeof lines[nl]);
+            best = nl++;
+        }
+        if (idx_push(&lines[best], ord[i])) {
+            rc = -1;
+            goto out;
+        }
+    }
+    for (i = 0; i < nl && !rc; i++) {
+        idxv *ln = &lines[i];
+        size_t start = 0, k;
+        double maxx = -1e30;
+        qsort(ln->v, ln->n, sizeof *ln->v, cmp_run_x);
+        for (k = 0; k < ln->n; k++) {
+            const pdf_run *r = &R->v[ln->v[k]];
+            if (k > start) {
+                double gap = r->x0 - maxx, sz = r->size;
+                const pdf_run *q = &R->v[ln->v[k - 1]];
+                if (q->size > sz) sz = q->size;
+                if (gap > 1.0 * sz) {
+                    if (emit_line(L, R, ln->v + start, k - start, page)) rc = -1;
+                    start = k;
+                    maxx = -1e30;
+                }
+            }
+            if (r->x1 > maxx) maxx = r->x1;
+        }
+        if (!rc && emit_line(L, R, ln->v + start, ln->n - start, page)) rc = -1;
+    }
+out:
+    for (i = 0; i < nl; i++) free(lines[i].v);
+    free(lines);
+    free(ord);
+    return rc;
+}
+
+/* A form XObject whose text is far smaller than the page's text is a
+ * figure (often a thumbnail of other pages): its text goes, its box
+ * becomes an image. */
+static void figure_forms(pdf_runs *R)
+{
+    double *sum, *cnt, *sizes, med;
+    size_t i, w, ns = 0;
+    if (R->nform < 2 || !R->n) return;
+    sum = (double *)calloc(R->nform, sizeof *sum);
+    cnt = (double *)calloc(R->nform, sizeof *cnt);
+    sizes = (double *)malloc(R->n * sizeof *sizes);
+    if (!sum || !cnt || !sizes) goto out;
+    for (i = 0; i < R->n; i++) {
+        size_t f = (size_t)R->v[i].form;
+        if (f < R->nform) {
+            sum[f] += R->v[i].size * (double)R->v[i].n;
+            cnt[f] += (double)R->v[i].n;
+        }
+        if (R->v[i].form == 0) sizes[ns++] = R->v[i].size; /* the page's own text */
+    }
+    if (!ns) goto out;
+    qsort(sizes, ns, sizeof *sizes, cmp_dbl);
+    med = sizes[ns / 2];
+    for (i = 1; i < R->nform; i++) {
+        if (cnt[i] < 1 || sum[i] / cnt[i] >= 0.5 * med) {
+            cnt[i] = 0;
+            continue;
+        }
+        cnt[i] = -1; /* figure */
+        if (R->nimg == R->capimg) {
+            size_t nc = R->capimg ? R->capimg * 2 : 16;
+            double(*nv)[4] = (double(*)[4])realloc(R->img, nc * sizeof *nv);
+            if (!nv) continue;
+            R->img = nv;
+            R->capimg = nc;
+        }
+        memcpy(R->img[R->nimg++], R->form[i], sizeof R->form[i]);
+    }
+    for (i = 0, w = 0; i < R->n; i++) {
+        size_t f = (size_t)R->v[i].form;
+        if (f && f < R->nform && cnt[f] < 0) continue;
+        R->v[w++] = R->v[i];
+    }
+    R->n = w;
+out:
+    free(sum);
+    free(cnt);
+    free(sizes);
+}
+
+/* Pages whose text mostly runs up, down or right to left (rotated
+ * tables, vertical CJK, landscape pages not counter-rotated) are laid out
+ * in a frame turned so that direction reads left to right. Returns the
+ * turn: 0 none, 1 text runs up, 2 right to left, 3 down. */
+static int dominant_turn(const pdf_runs *R)
+{
+    double c[4] = {0, 0, 0, 0};
+    size_t i;
+    int k, best = 0;
+    for (i = 0; i < R->n; i++) {
+        const pdf_run *r = &R->v[i];
+        if (r->dir_x > 0.95) c[0] += (double)r->n;
+        else if (r->dir_y > 0.95) c[1] += (double)r->n;
+        else if (r->dir_x < -0.95) c[2] += (double)r->n;
+        else if (r->dir_y < -0.95) c[3] += (double)r->n;
+    }
+    for (k = 1; k < 4; k++)
+        if (c[k] > c[best]) best = k;
+    return best && c[best] > 2 * c[0] ? best : 0;
+}
+
+/* frame transform for a turn; w, h: display page size */
+static void turn_pt(int turn, double w, double h, double x, double y, double *X, double *Y)
+{
+    switch (turn) {
+    case 1: *X = y; *Y = w - x; break;
+    case 2: *X = w - x; *Y = h - y; break;
+    case 3: *X = h - y; *Y = x; break;
+    default: *X = x; *Y = y; break;
+    }
+}
+
+static void unturn_pt(int turn, double w, double h, double X, double Y, double *x, double *y)
+{
+    switch (turn) {
+    case 1: *x = w - Y; *y = X; break;
+    case 2: *x = w - X; *y = h - Y; break;
+    case 3: *x = Y; *y = h - X; break;
+    default: *x = X; *y = Y; break;
+    }
+}
+
+static void turn_box(int turn, double w, double h, double *b, int inverse)
+{
+    double xa, ya, xb, yb;
+    if (inverse) {
+        unturn_pt(turn, w, h, b[0], b[1], &xa, &ya);
+        unturn_pt(turn, w, h, b[2], b[3], &xb, &yb);
+    } else {
+        turn_pt(turn, w, h, b[0], b[1], &xa, &ya);
+        turn_pt(turn, w, h, b[2], b[3], &xb, &yb);
+    }
+    b[0] = xa < xb ? xa : xb;
+    b[2] = xa < xb ? xb : xa;
+    b[1] = ya < yb ? ya : yb;
+    b[3] = ya < yb ? yb : ya;
+}
+
+static void turn_runs(pdf_runs *R, int turn, double w, double h)
+{
+    size_t i;
+    double dx = turn == 1 ? 0 : turn == 2 ? -1 : 0, dy = turn == 1 ? 1 : turn == 3 ? -1 : 0;
+    if (turn == 2) dy = 0;
+    for (i = 0; i < R->n; i++) {
+        pdf_run *r = &R->v[i];
+        double b[4] = {r->x0, r->y0, r->x1, r->y1}, bx, by, ox, oy;
+        int match = (turn == 2) ? r->dir_x < -0.95 : (dy > 0 ? r->dir_y > 0.95 : r->dir_y < -0.95);
+        (void)dx;
+        if (!match) continue;
+        turn_box(turn, w, h, b, 0);
+        /* the baseline: a point on it, turned */
+        ox = turn == 2 ? r->x0 : r->base;
+        oy = turn == 2 ? r->base : r->y0;
+        turn_pt(turn, w, h, ox, oy, &bx, &by);
+        r->x0 = b[0];
+        r->y0 = b[1];
+        r->x1 = b[2];
+        r->y1 = b[3];
+        r->base = by;
+        r->dir_x = 1;
+        r->dir_y = 0;
+    }
+    for (i = 0; i < R->nimg; i++) turn_box(turn, w, h, R->img[i], 0);
+}
+
+/* ------------------------------------------------------------ furniture */
+
+static int is_page_number(const char *s, size_t n)
+{
+    size_t k = 0, digits = 0, letters = 0;
+    /* "12", "- 12 -", "Page 3", "3 of 10", "3/10", "iv" */
+    if (n > 24) return 0;
+    if (n >= 5 && (!strncmp(s, "Page ", 5) || !strncmp(s, "page ", 5))) k = 5;
+    for (; k < n; k++) {
+        char c = s[k];
+        if (c >= '0' && c <= '9') digits++;
+        else if (c == ' ' || c == '-' || c == '/' || c == '|' || c == '.' || c == '(' || c == ')') continue;
+        else if (n - k >= 2 && !strncmp(s + k, "of", 2)) k++;
+        else if (strchr("ivxlcIVXLC", c)) letters++;
+        else return 0;
+    }
+    return digits > 0 ? 1 : (letters > 0 && letters <= 6 && n <= 8);
+}
+
+typedef struct {
+    char  *key;
+    size_t pages, last_page;
+} fkey;
+
+static void mark_furniture(layout *L)
+{
+    size_t i, nk = 0, capk = 0;
+    fkey *keys = NULL;
+    size_t *li;
+    if (!L->n) return;
+    li = (size_t *)malloc(L->n * sizeof *li);
+    if (!li) return;
+    /* candidate lines: in the top or bottom 9% of their page */
+    for (i = 0; i < L->n; i++) {
+        pline *l = &L->v[i];
+        double h = L->ph[l->page - 1];
+        int edge = l->y0 > h * 0.91 || l->y1 < h * 0.09;
+        char *key;
+        size_t k, j;
+        li[i] = (size_t)-1;
+        if (!edge) continue;
+        if (is_page_number(L->text.p + l->off, l->n)) {
+            l->furniture = 1;
+            continue;
+        }
+        if (L->npages < 3) continue;
+        key = (char *)malloc(l->n + 1);
+        if (!key) continue;
+        for (k = 0, j = 0; k < l->n; k++) {
+            char c = L->text.p[l->off + k];
+            if (c >= '0' && c <= '9') {
+                if (j && key[j - 1] == '#') continue;
+                c = '#';
+            } else if (c >= 'A' && c <= 'Z') c = (char)(c + 32);
+            key[j++] = c;
+        }
+        key[j] = 0;
+        for (k = 0; k < nk; k++)
+            if (!strcmp(keys[k].key, key)) break;
+        if (k == nk) {
+            if (nk == capk) {
+                size_t nc = capk ? capk * 2 : 32;
+                fkey *nv = (fkey *)realloc(keys, nc * sizeof *nv);
+                if (!nv) {
+                    free(key);
+                    continue;
+                }
+                keys = nv;
+                capk = nc;
+            }
+            keys[nk].key = key;
+            keys[nk].pages = 0;
+            keys[nk].last_page = 0;
+            nk++;
+        } else free(key);
+        if (keys[k].last_page != l->page) {
+            keys[k].pages++;
+            keys[k].last_page = l->page;
+        }
+        li[i] = k;
+        if (nk > 4096) break;
+    }
+    for (i = 0; i < L->n; i++)
+        if (li[i] != (size_t)-1 && keys[li[i]].pages >= 2 && (double)keys[li[i]].pages >= 0.3 * (double)L->npages)
+            L->v[i].furniture = 1;
+    for (i = 0; i < nk; i++) free(keys[i].key);
+    free(keys);
+    free(li);
+}
+
+/* ------------------------------------------------------- reading order */
+
+typedef struct {
+    double x0, y0, x1, y1;
+    size_t idx;  /* line index, or image index for pictures */
+    int    pic;
+    int    rtl;  /* the row reads right to left */
+    size_t row;  /* leaf ordering key */
+} item;
+
+typedef struct {
+    item  *v;
+    size_t n, cap;
+} itemv;
+
+static int item_push(itemv *a, item x)
+{
+    if (a->n == a->cap) {
+        size_t nc = a->cap ? a->cap * 2 : 64;
+        item *nv = (item *)realloc(a->v, nc * sizeof *nv);
+        if (!nv) return -1;
+        a->v = nv;
+        a->cap = nc;
+    }
+    a->v[a->n++] = x;
+    return 0;
+}
+
+static int cmp_item_top(const void *a, const void *b)
+{
+    const item *x = (const item *)a, *y = (const item *)b;
+    if (x->y1 > y->y1 + 0.01) return -1;
+    if (x->y1 < y->y1 - 0.01) return 1;
+    return x->x0 < y->x0 ? -1 : x->x0 > y->x0;
+}
+
+/* Recursive XY-cut. Leaves are appended to out as groups separated by an
+ * item with idx == (size_t)-1. */
+static int xycut(item *v, size_t n, double unit, int depth, itemv *out)
+{
+    double minx = 1e30, maxx = -1e30, width;
+    size_t i;
+    item sep;
+    memset(&sep, 0, sizeof sep);
+    sep.idx = (size_t)-1;
+    if (!n) return 0;
+    qsort(v, n, sizeof *v, cmp_item_top);
+    if (n == 1 || depth > 40) goto leaf;
+    for (i = 0; i < n; i++) {
+        if (v[i].x0 < minx) minx = v[i].x0;
+        if (v[i].x1 > maxx) maxx = v[i].x1;
+    }
+    width = maxx - minx;
+    /* 1. a vertical gutter between narrow items */
+    {
+        double (*iv)[2] = (double(*)[2])malloc(n * sizeof *iv);
+        size_t m = 0, k, nleft = 0, nright = 0;
+        double best_gap = 0, gx = 0;
+        if (!iv) return -1;
+        for (i = 0; i < n; i++)
+            if (v[i].x1 - v[i].x0 < 0.55 * width) {
+                iv[m][0] = v[i].x0;
+                iv[m][1] = v[i].x1;
+                m++;
+            }
+        if (m >= 2) {
+            double end;
+            qsort(iv, m, sizeof *iv, cmp_dbl); /* sorts by x0 (first member) */
+            end = iv[0][1];
+            for (k = 1; k < m; k++) {
+                if (iv[k][0] > end) {
+                    double gap = iv[k][0] - end;
+                    if (gap > best_gap) {
+                        best_gap = gap;
+                        gx = (iv[k][0] + end) / 2;
+                    }
+                }
+                if (iv[k][1] > end) end = iv[k][1];
+            }
+        }
+        free(iv);
+        if (best_gap >= 0.8 * unit) {
+            for (i = 0; i < n; i++) {
+                if (v[i].x1 <= gx) nleft++;
+                else if (v[i].x0 >= gx) nright++;
+            }
+            if (nleft && nright) {
+                /* items crossing the gutter cut the region into bands */
+                size_t s = 0, e, nb = 0;
+                int any_span = 0;
+                for (i = 0; i < n; i++)
+                    if (v[i].x0 < gx && v[i].x1 > gx) any_span = 1;
+                if (!any_span) {
+                    item *tmp = (item *)malloc(n * sizeof *tmp);
+                    size_t a = 0, b = nleft;
+                    if (!tmp) return -1;
+                    for (i = 0; i < n; i++) {
+                        if (v[i].x1 <= gx) tmp[a++] = v[i];
+                        else tmp[b++] = v[i];
+                    }
+                    memcpy(v, tmp, n * sizeof *tmp);
+                    free(tmp);
+                    if (xycut(v, nleft, unit, depth + 1, out)) return -1;
+                    return xycut(v + nleft, n - nleft, unit, depth + 1, out);
+                }
+                /* bands: runs of spanning items, and what lies between */
+                while (s < n) {
+                    int span = v[s].x0 < gx && v[s].x1 > gx;
+                    e = s + 1;
+                    while (e < n && ((v[e].x0 < gx && v[e].x1 > gx) == span)) e++;
+                    if (s == 0 && e == n) break; /* no progress */
+                    if (xycut(v + s, e - s, unit, depth + 1, out)) return -1;
+                    nb++;
+                    s = e;
+                }
+                if (nb) return 0;
+            }
+        }
+    }
+    /* 2. horizontal cuts at wide vertical gaps */
+    {
+        size_t s = 0, nb = 0;
+        double low = v[0].y0;
+        for (i = 1; i <= n; i++) {
+            int cut = i == n;
+            if (!cut) {
+                double gap = low - v[i].y1;
+                if (gap > 1.2 * unit) cut = 1;
+            }
+            if (cut) {
+                if (s == 0 && i == n) break;
+                if (xycut(v + s, i - s, unit, depth + 1, out)) return -1;
+                nb++;
+                s = i;
+            }
+            if (i < n && v[i].y0 < low) low = v[i].y0;
+        }
+        if (nb) return 0;
+    }
+leaf:
+    for (i = 0; i < n; i++)
+        if (item_push(out, v[i])) return -1;
+    return item_push(out, sep);
+}
+
+/* ------------------------------------------------------------ paragraphs */
+
+typedef struct {
+    size_t page;
+    double x0, y0, x1, y1;
+    size_t off, n;      /* text in para buffer */
+    double size;
+    size_t nchars, nlines;
+    int    bold, mono, italic;
+    int    marker, pic;
+    double last_x1;
+    int    ends_hyphen;
+} para;
+
+typedef struct {
+    para  *v;
+    size_t n, cap;
+    ux_buf text;
+} paras;
+
+static int para_new(paras *P, const pline *l, const char *src, size_t page)
+{
+    para *p;
+    size_t skip = 0;
+    if (P->n == P->cap) {
+        size_t nc = P->cap ? P->cap * 2 : 256;
+        para *nv = (para *)realloc(P->v, nc * sizeof *nv);
+        if (!nv) return -1;
+        P->v = nv;
+        P->cap = nc;
+    }
+    p = &P->v[P->n++];
+    memset(p, 0, sizeof *p);
+    p->page = page;
+    p->x0 = l->x0;
+    p->y0 = l->y0;
+    p->x1 = l->x1;
+    p->y1 = l->y1;
+    p->size = l->size;
+    p->bold = l->bold;
+    p->mono = l->mono;
+    p->italic = l->italic;
+    p->marker = l->marker;
+    p->nlines = 1;
+    p->nchars = l->nchars;
+    p->last_x1 = l->x1;
+    if (l->marker == MK_BULLET || l->marker == MK_NUMBER) skip = l->mk_len;
+    p->off = P->text.n;
+    ux_buf_put(&P->text, src + l->off + skip, l->n - skip);
+    p->n = l->n - skip;
+    return P->text.oom ? -1 : 0;
+}
+
+static void para_add(paras *P, const pline *l, const char *src)
+{
+    para *p = &P->v[P->n - 1];
+    const char *s = src + l->off;
+    if (p->mono && l->mono) ux_buf_putc(&P->text, '\n');
+    else if (p->n >= 2 && P->text.p[P->text.n - 1] == '-' &&
+             ((unsigned char)P->text.p[P->text.n - 2] >= 0x80 ||
+              ((P->text.p[P->text.n - 2] | 0x20) >= 'a' && (P->text.p[P->text.n - 2] | 0x20) <= 'z')))
+        P->text.n--; /* "high-" + "quality" -> "highquality", as docling joins lines */
+    else ux_buf_putc(&P->text, ' ');
+    ux_buf_put(&P->text, s, l->n);
+    p->n = P->text.n - p->off;
+    if (l->x0 < p->x0) p->x0 = l->x0;
+    if (l->x1 > p->x1) p->x1 = l->x1;
+    if (l->y0 < p->y0) p->y0 = l->y0;
+    if (l->y1 > p->y1) p->y1 = l->y1;
+    p->size = (p->size * (double)p->nchars + l->size * (double)l->nchars) / (double)(p->nchars + l->nchars);
+    p->nchars += l->nchars;
+    p->nlines++;
+    p->bold &= l->bold;
+    p->mono &= l->mono;
+    p->italic &= l->italic;
+    p->last_x1 = l->x1;
+}
+
+static int ends_sentence(const char *s, size_t n)
+{
+    while (n && s[n - 1] == ' ') n--;
+    if (!n) return 0;
+    return strchr(".!?:;", s[n - 1]) != NULL || (n >= 3 && !memcmp(s + n - 3, "\xE3\x80\x82", 3));
+}
+
+static int cmp_item_row(const void *a, const void *b)
+{
+    const item *x = (const item *)a, *y = (const item *)b;
+    if (x->row != y->row) return x->row < y->row ? -1 : 1;
+    if (x->rtl) return x->x1 > y->x1 ? -1 : x->x1 < y->x1; /* right to left */
+    return x->x0 < y->x0 ? -1 : x->x0 > y->x0;
+}
+
+/* Items arrive sorted by top; pieces of one visual row (same baseline)
+ * are put in x order so a bullet comes before its text. */
+static void order_rows(const layout *L, item *v, size_t n)
+{
+    size_t i, row = 0;
+    double row_base = 0, row_size = 0;
+    for (i = 0; i < n; i++) {
+        double base = v[i].pic ? v[i].y0 : L->v[v[i].idx].base, size = v[i].pic ? 0 : L->v[v[i].idx].size;
+        double tol = 0.3 * (size > row_size ? size : row_size);
+        if (i == 0 || v[i].pic || v[i - 1].pic || fabs(base - row_base) > tol) {
+            row = i;
+            row_base = base;
+            row_size = size;
+        }
+        v[i].row = row;
+    }
+    for (i = 0; i < n; i++) /* a row is RTL if its first piece is */
+        v[i].rtl = !v[v[i].row].pic && L->v[v[v[i].row].idx].rtl;
+    qsort(v, n, sizeof *v, cmp_item_row);
+}
+
+/* One XY-cut leaf: lines top to bottom (side-by-side pieces in x order). */
+static int leaf_paras(layout *L, paras *P, item *v, size_t n, size_t page)
+{
+    size_t i;
+    double left = 1e30, right = -1e30, *gaps, ld = 0;
+    size_t ng = 0;
+    const pline *prev = NULL;
+    double item_text_x = 0;
+    if (!n) return 0;
+    order_rows(L, v, n);
+    for (i = 0; i < n; i++) {
+        if (v[i].pic) continue;
+        if (v[i].x0 < left) left = v[i].x0;
+        if (v[i].x1 > right) right = v[i].x1;
+    }
+    {
+        /* the column's right edge: lines elsewhere on the page that start
+         * at this leaf's left margin may run further than a short leaf */
+        size_t first = L->page_first[page - 1], last = page < L->npages ? L->page_first[page] : L->n, k;
+        for (k = first; k < last; k++) {
+            const pline *q = &L->v[k];
+            if (!q->furniture && fabs(q->x0 - left) < 1.5 * q->size && q->x1 > right) right = q->x1;
+        }
+    }
+    /* typical baseline distance in this leaf */
+    gaps = (double *)malloc(n * sizeof *gaps);
+    if (!gaps) return -1;
+    for (i = 1; i < n; i++) {
+        const pline *a, *b;
+        if (v[i].pic || v[i - 1].pic) continue;
+        a = &L->v[v[i - 1].idx];
+        b = &L->v[v[i].idx];
+        /* leading relative to the font size, so titles and body compare */
+        if (a->base - b->base > 0.5 * b->size && a->base - b->base < 3 * b->size && fabs(a->size - b->size) < 0.12 * b->size)
+            gaps[ng++] = (a->base - b->base) / b->size;
+    }
+    if (ng) {
+        qsort(gaps, ng, sizeof *gaps, cmp_dbl);
+        ld = gaps[ng / 2];
+    }
+    free(gaps);
+    for (i = 0; i < n; i++) {
+        const pline *l;
+        int brk = 0;
+        if (v[i].pic) {
+            para *p;
+            if (P->n == P->cap) {
+                size_t nc = P->cap ? P->cap * 2 : 256;
+                para *nv = (para *)realloc(P->v, nc * sizeof *nv);
+                if (!nv) return -1;
+                P->v = nv;
+                P->cap = nc;
+            }
+            p = &P->v[P->n++];
+            memset(p, 0, sizeof *p);
+            p->pic = 1;
+            p->page = page;
+            p->x0 = v[i].x0;
+            p->y0 = v[i].y0;
+            p->x1 = v[i].x1;
+            p->y1 = v[i].y1;
+            prev = NULL;
+            continue;
+        }
+        l = &L->v[v[i].idx];
+        if (!prev) brk = 1;
+        else {
+            double bd = prev->base - l->base, sz = l->size > prev->size ? l->size : prev->size;
+            double vgap = prev->y0 - l->y1;
+            const para *cur = &P->v[P->n - 1];
+            if (fabs(bd) < 0.3 * sz) {
+                /* a piece of the same visual line: join */
+                brk = 0;
+            } else if (l->marker != MK_NONE) brk = 1;
+            else if (fabs(l->size - prev->size) > 0.12 * sz) brk = 1;
+            else if (l->bold != prev->bold && (cur->nlines <= 2 || l->bold)) brk = 1;
+            else if (l->mono != prev->mono) brk = 1;
+            else if (ld > 0 && bd / sz > ld * 1.3 + 0.1) brk = 1;
+            else if (ld <= 0 && vgap > 0.6 * sz) brk = 1;
+            else if (bd > 2.2 * sz) brk = 1;
+            else if (cur->marker != MK_NONE) {
+                /* list item continuation: indented to the item's text */
+                if (l->x0 < item_text_x - 0.8 * sz &&
+                    (ends_sentence(P->text.p + cur->off, cur->n) || prev->x1 < right - 4 * sz))
+                    brk = 1; /* back at the marker column after a finished item */
+            } else if (!l->rtl && l->x0 - left > 0.9 * sz && fabs(prev->x0 - left) < 0.5 * sz && !l->mono) {
+                brk = 1; /* first-line indent */
+            } else if (l->rtl && right - l->x1 > 0.9 * sz && fabs(right - prev->x1) < 0.5 * sz) {
+                brk = 1; /* first-line indent, right to left */
+            } else if (!prev->rtl && prev->x1 < right - 4 * sz && ends_sentence(L->text.p + prev->off, prev->n) && !l->mono) {
+                brk = 1; /* short last line */
+            } else if (prev->rtl && prev->x0 > left + 4 * sz && ends_sentence(L->text.p + prev->off, prev->n)) {
+                brk = 1;
+            }
+        }
+        if (!brk && prev && fabs(prev->base - l->base) < 0.3 * l->size) {
+            /* a marker drawn apart from its text: "•" then "text" */
+            para *cur = &P->v[P->n - 1];
+            const char *ct = P->text.p + cur->off;
+            uint32_t cp = 0;
+            size_t used = cur->n ? ux_utf8_next((const uint8_t *)ct, cur->n, &cp) : 0;
+            int mk = MK_NONE;
+            if (cur->nlines == 1 && used == cur->n && is_bullet_cp(cp)) mk = MK_BULLET;
+            else if (cur->nlines == 1 && cur->n >= 2 && cur->n <= 4 && (ct[cur->n - 1] == '.' || ct[cur->n - 1] == ')')) {
+                size_t q;
+                mk = MK_NUMBER;
+                for (q = 0; q + 1 < cur->n; q++)
+                    if (ct[q] < '0' || ct[q] > '9') mk = MK_NONE;
+            }
+            if (mk != MK_NONE) {
+                P->text.n = cur->off;
+                ux_buf_put(&P->text, L->text.p + l->off, l->n);
+                cur->n = l->n;
+                cur->marker = mk;
+                cur->nchars = l->nchars;
+                cur->bold = l->bold;
+                cur->size = l->size;
+                if (l->x1 > cur->x1) cur->x1 = l->x1;
+                item_text_x = l->x0;
+                prev = l;
+                continue;
+            }
+        }
+        if (brk) {
+            if (para_new(P, l, L->text.p, page)) return -1;
+            item_text_x = l->x0;
+            if (l->marker != MK_NONE && l->mk_len) {
+                /* where the item's text starts: estimate from the marker share */
+                item_text_x = l->x0 + (l->x1 - l->x0) * (double)l->mk_len / (double)(l->n ? l->n : 1);
+            }
+        } else {
+            para_add(P, l, L->text.p);
+            if (P->text.oom) return -1;
+        }
+        prev = l;
+    }
+    return 0;
+}
+
+/* ------------------------------------------------------------- classify */
+
+static double body_size(const layout *L)
+{
+    int k, best = 0;
+    for (k = 1; k < 400; k++)
+        if (L->hist[k] > L->hist[best]) best = k;
+    return best ? best / 2.0 : 10;
+}
+
+static int is_caption(const char *s, size_t n)
+{
+    static const char *const pre[] = {"Figure ", "Fig. ", "Table ", "Listing ", "Chart ", NULL};
+    int k;
+    for (k = 0; pre[k]; k++) {
+        size_t m = strlen(pre[k]);
+        if (n > m && !memcmp(s, pre[k], m) && s[m] >= '0' && s[m] <= '9') return 1;
+    }
+    return 0;
+}
+
+static int looks_heading(const para *p, const char *s, double body)
+{
+    size_t k, letters = 0;
+    if (p->nlines > 3 || p->nchars > 200 || p->nchars < 2) return 0;
+    for (k = 0; k < p->n; k++) {
+        unsigned char c = (unsigned char)s[k];
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c >= 0x80) letters++;
+    }
+    if (letters < 2) return 0;
+    if (is_caption(s, p->n)) return 0;
+    if (p->n && s[p->n - 1] == '.' && p->nchars > 60) return 0;
+    if (p->n && (s[p->n - 1] == ',' || s[p->n - 1] == ';')) return 0;
+    if (p->size >= body * 1.15 && p->nlines <= 3) return 1;
+    if (p->bold && p->size >= body * 0.95 && p->nlines <= 2 && p->nchars <= 120 && !ends_sentence(s, p->n)) return 1;
+    return 0;
+}
+
+/* ------------------------------------------------------------ the parser */
+
+static int emit(ux_doc *doc, const layout *L, const paras *P)
+{
+    size_t i, page = 0;
+    double body = body_size(L);
+    unsigned list_id = 0;
+    int last_list = 0;
+    for (i = 0; i < P->n; i++) {
+        const para *p = &P->v[i];
+        const char *s = P->text.p + p->off;
+        ux_block *b;
+        while (page && p->page > page) { /* page boundaries */
+            ux_block *pb = ux_doc_new_block(doc, UX_PAGEBREAK);
+            if (!pb) return UX_E_NOMEM;
+            ux_doc_push(doc, pb);
+            page++;
+        }
+        page = p->page;
+        if (p->pic) {
+            b = ux_doc_new_block(doc, UX_PICTURE);
+            if (!b) return UX_E_NOMEM;
+            ux_doc_push(doc, b);
+            last_list = 0;
+        } else if (p->mono && p->nlines >= 2) {
+            b = ux_doc_add_text(doc, UX_CODE, 0, s, p->n);
+            last_list = 0;
+        } else if (p->marker == MK_BULLET || p->marker == MK_NUMBER || p->marker == MK_KEEP) {
+            int ordered = p->marker == MK_NUMBER;
+            if (!last_list || last_list != (ordered ? 2 : 1)) list_id = ux_doc_new_list(doc);
+            b = ux_doc_add_text(doc, UX_LIST_ITEM, 0, s, p->n);
+            if (b) {
+                b->ordered = ordered;
+                b->list_id = list_id;
+            }
+            last_list = ordered ? 2 : 1;
+        } else if (looks_heading(p, s, body)) {
+            b = ux_doc_add_text(doc, UX_HEADING, 2, s, p->n);
+            last_list = 0;
+        } else {
+            b = ux_doc_add_text(doc, UX_PARAGRAPH, 0, s, p->n);
+            last_list = 0;
+        }
+        if (!b) return UX_E_NOMEM;
+        b->prov.page = p->page;
+        b->prov.has_bbox = 1;
+        {
+            double bb[4] = {p->x0, p->y0, p->x1, p->y1};
+            size_t pi = p->page - 1;
+            if (L->turn[pi]) turn_box(L->turn[pi], L->dw[pi], L->dh[pi], bb, 1);
+            b->prov.l = bb[0];
+            b->prov.b = bb[1];
+            b->prov.r = bb[2];
+            b->prov.t = bb[3];
+        }
+    }
+    return 0;
+}
+
+static int page_layout(layout *L, paras *P, size_t page)
+{
+    size_t first = L->page_first[page - 1], last = page < L->npages ? L->page_first[page] : L->n, i, k, gs = 0;
+    itemv items = {0, 0, 0}, order = {0, 0, 0};
+    double unit, *sizes;
+    size_t ns = 0;
+    int rc = 0;
+    /* pictures: images covering a sensible share of the page, merged */
+    for (k = 0; k < L->nimg; k++) {
+        double *b = L->img[k], area, pa;
+        item it;
+        if (L->img_page[k] != page) continue;
+        area = (b[2] - b[0]) * (b[3] - b[1]);
+        pa = L->pw[page - 1] * L->ph[page - 1];
+        if (area < pa * 0.01 || area > pa * 0.85 || b[2] - b[0] < 20 || b[3] - b[1] < 20) continue;
+        memset(&it, 0, sizeof it);
+        it.x0 = b[0];
+        it.y0 = b[1];
+        it.x1 = b[2];
+        it.y1 = b[3];
+        it.pic = 1;
+        it.idx = k;
+        for (i = 0; i < items.n; i++) { /* overlapping tiles form one picture */
+            item *o = &items.v[i];
+            if (o->x0 < it.x1 && it.x0 < o->x1 && o->y0 < it.y1 && it.y0 < o->y1) {
+                if (it.x0 < o->x0) o->x0 = it.x0;
+                if (it.y0 < o->y0) o->y0 = it.y0;
+                if (it.x1 > o->x1) o->x1 = it.x1;
+                if (it.y1 > o->y1) o->y1 = it.y1;
+                break;
+            }
+        }
+        if (i == items.n && item_push(&items, it)) {
+            rc = -1;
+            goto out;
+        }
+    }
+    sizes = (double *)malloc((last - first + 1) * sizeof *sizes);
+    if (!sizes) {
+        rc = -1;
+        goto out;
+    }
+    for (i = first; i < last; i++) {
+        pline *l = &L->v[i];
+        item it;
+        double cx = (l->x0 + l->x1) / 2, cy = (l->y0 + l->y1) / 2;
+        int inside = 0;
+        if (l->furniture) continue;
+        for (k = 0; k < items.n; k++) /* text drawn on a picture belongs to it */
+            if (items.v[k].pic && cx > items.v[k].x0 && cx < items.v[k].x1 && cy > items.v[k].y0 && cy < items.v[k].y1)
+                inside = 1;
+        if (inside) continue;
+        memset(&it, 0, sizeof it);
+        it.x0 = l->x0;
+        it.y0 = l->y0;
+        it.x1 = l->x1;
+        it.y1 = l->y1;
+        it.idx = i;
+        if (item_push(&items, it)) {
+            free(sizes);
+            rc = -1;
+            goto out;
+        }
+        sizes[ns++] = l->size;
+    }
+    if (ns) {
+        qsort(sizes, ns, sizeof *sizes, cmp_dbl);
+        unit = sizes[ns / 2];
+    } else unit = 10;
+    free(sizes);
+    if (xycut(items.v, items.n, unit, 0, &order)) {
+        rc = -1;
+        goto out;
+    }
+    for (i = 0; i < order.n; i++) {
+        if (order.v[i].idx == (size_t)-1 && !order.v[i].pic) {
+            if (leaf_paras(L, P, order.v + gs, i - gs, page)) {
+                rc = -1;
+                goto out;
+            }
+            gs = i + 1;
+        }
+    }
+out:
+    free(items.v);
+    free(order.v);
+    return rc;
+}
+
+int ux_parse_pdf(const uint8_t *data, size_t len, const ux_parse_opts *o, ux_doc *doc, ux_err *err)
+{
+    pdf p;
+    pglist pages = {0, 0, 0};
+    layout L;
+    paras P;
+    size_t i;
+    int rc;
+    memset(&L, 0, sizeof L);
+    memset(&P, 0, sizeof P);
+    ux_buf_init(&L.text);
+    ux_buf_init(&P.text);
+    rc = pdf_open(&p, data, len, o, err);
+    if (rc) {
+        pdf_close(&p);
+        return rc;
+    }
+    find_pages(&p, &pages);
+    if (!pages.n) {
+        pdf_close(&p);
+        free(pages.v);
+        return ux_fail(err, UX_E_FMT, 0, "pdf: no pages");
+    }
+    L.npages = pages.n;
+    L.page_first = (size_t *)calloc(pages.n, sizeof *L.page_first);
+    L.pw = (double *)calloc(pages.n, sizeof *L.pw);
+    L.ph = (double *)calloc(pages.n, sizeof *L.ph);
+    L.dw = (double *)calloc(pages.n, sizeof *L.dw);
+    L.dh = (double *)calloc(pages.n, sizeof *L.dh);
+    L.turn = (int *)calloc(pages.n, sizeof *L.turn);
+    if (!L.page_first || !L.pw || !L.ph || !L.dw || !L.dh || !L.turn) {
+        rc = ux_fail(err, UX_E_NOMEM, 0, "pdf: out of memory");
+        goto done;
+    }
+    for (i = 0; i < pages.n; i++) {
+        pdf_runs R;
+        pdf_pagebox *bx = &pages.v[i].box;
+        double w = bx->urx - bx->llx, h = bx->ury - bx->lly;
+        size_t k;
+        memset(&R, 0, sizeof R);
+        ux_buf_init(&R.text);
+        if (bx->rotate == 90 || bx->rotate == 270) {
+            double t = w;
+            w = h;
+            h = t;
+        }
+        L.dw[i] = L.pw[i] = w;
+        L.dh[i] = L.ph[i] = h;
+        L.page_first[i] = L.n;
+        if (pdf_page_runs(&p, pages.v[i].page, pages.v[i].res, bx, &R, doc, i + 1))
+            ux_doc_warn(doc, UX_E_NOMEM, i + 1, "pdf: page %zu: out of memory", i + 1);
+        figure_forms(&R);
+        L.turn[i] = dominant_turn(&R);
+        if (L.turn[i]) {
+            turn_runs(&R, L.turn[i], w, h);
+            if (L.turn[i] != 2) {
+                L.pw[i] = h;
+                L.ph[i] = w;
+            }
+        }
+        if (build_lines(&L, &R, i + 1)) ux_doc_warn(doc, UX_E_NOMEM, i + 1, "pdf: page %zu: out of memory", i + 1);
+        for (k = 0; k < R.nimg; k++) {
+            if (L.nimg == L.capimg) {
+                size_t nc = L.capimg ? L.capimg * 2 : 32;
+                double(*ni)[4] = (double(*)[4])realloc(L.img, nc * sizeof *ni);
+                size_t *np = (size_t *)realloc(L.img_page, nc * sizeof *np);
+                if (ni) L.img = ni;
+                if (np) L.img_page = np;
+                if (!ni || !np) break;
+                L.capimg = nc;
+            }
+            memcpy(L.img[L.nimg], R.img[k], sizeof R.img[k]);
+            L.img_page[L.nimg] = i + 1;
+            L.nimg++;
+        }
+        free(R.v);
+        free(R.img);
+        free(R.form);
+        ux_buf_free(&R.text);
+    }
+    mark_furniture(&L);
+    for (i = 1; i <= pages.n; i++)
+        if (page_layout(&L, &P, i)) {
+            rc = ux_fail(err, UX_E_NOMEM, 0, "pdf: out of memory");
+            goto done;
+        }
+    doc->n_pages = pages.n;
+    doc->page_w = (double *)ux_arena_alloc(&doc->arena, pages.n * sizeof(double));
+    doc->page_h = (double *)ux_arena_alloc(&doc->arena, pages.n * sizeof(double));
+    if (doc->page_w && doc->page_h) {
+        memcpy(doc->page_w, L.dw, pages.n * sizeof(double));
+        memcpy(doc->page_h, L.dh, pages.n * sizeof(double));
+    } else {
+        doc->page_w = doc->page_h = NULL;
+    }
+    rc = emit(doc, &L, &P);
+    if (rc) rc = ux_fail(err, (ux_code)rc, 0, "pdf: out of memory");
+    else if (!L.n && !L.nimg)
+        ux_doc_warn(doc, UX_E_FMT, 0, "pdf: no text layer (scanned pages need OCR, which this build does not do)");
+done:
+    free(L.v);
+    free(L.page_first);
+    free(L.pw);
+    free(L.ph);
+    free(L.dw);
+    free(L.dh);
+    free(L.turn);
+    free(L.img);
+    free(L.img_page);
+    ux_buf_free(&L.text);
+    free(P.v);
+    ux_buf_free(&P.text);
+    free(pages.v);
+    pdf_close(&p);
+    return rc;
+}
