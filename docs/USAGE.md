@@ -79,7 +79,7 @@ JSON line:
 | md | `.md`/`.markdown` text | CommonMark blocks (ATX/setext headings, nested lists, block quotes, fenced and indented code) and GFM tables; inline markup becomes formatted runs (emphasis, `~~strike~~`, code spans, inline, reference and auto links; images and inline HTML dropped), hard line breaks kept |
 | html | `<!doctype html`, `<html`, `<head`, `<body` | h1–h6, p, nested ul/ol/li, tables with colspan/rowspan, a `<caption>` and rich cells (decided as docling does: formatting, links, `<br>`, pictures, several blocks or a nested table), `<br>` as a line break (two or more end a paragraph), docling's Unicode clean-up (no-break spaces, dashes, curly quotes, invisible marks), a `<p>` holding only code as a code block, pre, blockquote; b/strong, i/em/var, u/ins, s/del/strike, sub, sup, code/kbd/samp and `a href` as formatting (a heading keeps it only when it covers the whole heading); `img` as a picture captioned by its `figcaption` or alt text (a picture inside a paragraph follows it); script/style/template skipped; as in docling, the `<title>` is a furniture-layer title and everything before the first heading outside lists and tables, and inside `<footer>`, is furniture: in the JSON only, not in md, text or html (an e-mail HTML body has neither); charset from BOM, `<meta>`, `--charset`, then UTF-8/Windows-1252 |
 | csv | `.csv`/`.tsv` text | RFC 4180 quoting; delimiter sniffed from `,` `;` tab `|`; first row is the header |
-| docx | ZIP with `word/document.xml` | Title and Heading *n* styles (and `outlineLvl`, `basedOn` chains) become headings; numbering definitions and `List …` styles give bullet/numbered lists with depth; tables with `gridSpan`/`vMerge` (nested tables are flattened into their cell); run bold (also from the paragraph mark or a bold paragraph style), italic, underline, strike and sub/superscript, and external hyperlinks, on paragraphs and list items; tabs and line breaks kept; deleted revisions, field codes and `mc:Fallback` skipped |
+| docx | ZIP with `word/document.xml` | Title and Heading *n* styles (and `outlineLvl`, `basedOn` chains) become headings; numbering definitions and `List …` styles give bullet/numbered lists with depth; tables with `gridSpan`/`vMerge`, rich cells as docling decides them (several paragraphs, formatted runs, pictures, text boxes, nested tables, which stay tables) and single-cell tables unwrapped into the text; pictures (DrawingML and VML) before their paragraph's text; run bold (also from the paragraph mark or a bold paragraph style), italic, underline, strike and sub/superscript, and external hyperlinks, on paragraphs and list items; tabs and line breaks kept; deleted revisions, field codes and `mc:Fallback` skipped |
 | xlsx/xlsm | ZIP with `xl/workbook.xml` | one heading per sheet, then one table per connected region of non-empty cells (as docling splits sheets); shared and inline strings, booleans, errors, numbers formatted like Excel's General, dates and times from built-in and custom number formats (1900 and 1904 systems); merged cells repeat their value |
 | pdf | `%PDF-` in the first 1 KiB | the text layer, laid out without models: see below |
 | pptx | ZIP with `ppt/presentation.xml` | slides in presentation order; title placeholders become headings (the first slide's centred title is the document title); body placeholders and bulleted paragraphs become list items with their level; tables with merges |
@@ -223,16 +223,18 @@ compatibility and another spec's choice conflicted, docling won:
   and small-text form XObjects (vector drawings keep their labels).
   `test/docling_compare.py ... pdf` scores the difference (mean 84 of 100
   on docling's own test PDFs).
-- Charts, images, comments, headers/footers and footnotes in Office files
-  are not extracted yet; docling turns some charts into tables.
+- Charts, comments, headers/footers and footnotes in Office files are not
+  extracted yet (docling turns some charts into tables); docx pictures are
+  placeholders without image data, and several pictures in one paragraph
+  are not grouped into a picture area.
 - doc, xls and ppt: docling converts them with LibreOffice first. A Word
   `Title` paragraph comes out as a top-level section header (`##`), as in
   docling's results for .doc; every PowerPoint slide title is a `#`
   heading. Bold and italic are not marked in these formats yet.
 - Rich table cells (a cell with formatting, links, several paragraphs,
   lists, pictures or a nested table becomes a group of items that the
-  cell refers to, as in docling) come from HTML only; in other formats a
-  cell is plain text. xlsx, pptx and PDF text carries no formatting.
+  cell refers to, as in docling) come from HTML and docx; in other
+  formats a cell is plain text. xlsx, pptx and PDF text carries no formatting.
 - HTML: runs from different elements stay apart as in docling, but a
   paragraph without formatting is one text item (docling may split it
   into an inline group of plain runs), and the text around a picture

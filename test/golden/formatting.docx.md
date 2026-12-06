@@ -16,3 +16,12 @@ See [the site](https://example.com/a/c?q=1) and [*italic link*](https://example.
 
 - Item with **bold** text
 - *Whole item italic*
+
+| Name                              | Notes                      |
+|-----------------------------------|----------------------------|
+| plain                             | **bold** and plain         |
+| First paragraph  Second paragraph | Items:  - one - two  n1 n2 |
+
+Unwrapped single cell
+
+After the tables

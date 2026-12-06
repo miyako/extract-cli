@@ -84,4 +84,26 @@ p.add_run(" text")
 p = d.add_paragraph(style="List Bullet")
 p.add_run("Whole item italic").italic = True
 
+# tables: plain cells, rich cells (formatting, paragraphs, a list, a nested
+# table) and a single-cell table, which docling unwraps
+t = d.add_table(rows=3, cols=2)
+t.cell(0, 0).text = "Name"
+t.cell(0, 1).text = "Notes"
+t.cell(1, 0).text = "plain"
+c = t.cell(1, 1)
+c.paragraphs[0].add_run("bold").bold = True
+c.paragraphs[0].add_run(" and plain")
+t.cell(2, 0).text = "First paragraph"
+t.cell(2, 0).add_paragraph("Second paragraph")
+c = t.cell(2, 1)
+c.paragraphs[0].text = "Items:"
+c.add_paragraph("one", style="List Bullet")
+c.add_paragraph("two", style="List Bullet")
+inner = c.add_table(rows=1, cols=2)
+inner.cell(0, 0).text = "n1"
+inner.cell(0, 1).text = "n2"
+one = d.add_table(rows=1, cols=1)
+one.cell(0, 0).text = "Unwrapped single cell"
+d.add_paragraph("After the tables")
+
 d.save(out + "/formatting.docx")

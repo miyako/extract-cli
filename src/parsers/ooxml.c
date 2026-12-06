@@ -189,6 +189,8 @@ typedef struct {
     ux_str *cells;      /* rows x cap_cols, grown as needed */
     size_t  rows, cols, cap_rows, cap_cols;
     size_t  header_rows;
+    ux_block **chains;  /* docx: the blocks of each cell (NULL until a cell has some) */
+    unsigned char *rich;/* docx: the cell is a rich cell */
 } ox_grid;
 
 static int grid_set(ox_grid *g, ux_doc *d, size_t r, size_t c, ux_str s)
@@ -204,6 +206,20 @@ static int grid_set(ox_grid *g, ux_doc *d, size_t r, size_t c, ux_str s)
         for (i = 0; i < nr * nc; i++) cells[i].p = "";
         for (i = 0; i < g->rows; i++)
             for (j = 0; j < g->cols; j++) cells[i * nc + j] = g->cells[i * g->cap_cols + j];
+        if (g->chains) {
+            ux_block **ch = (ux_block **)ux_arena_alloc(&d->arena, nr * nc * sizeof(ux_block *));
+            unsigned char *rf = (unsigned char *)ux_arena_alloc(&d->arena, nr * nc);
+            if (!ch || !rf) return -1;
+            memset(ch, 0, nr * nc * sizeof(ux_block *));
+            memset(rf, 0, nr * nc);
+            for (i = 0; i < g->rows; i++)
+                for (j = 0; j < g->cols; j++) {
+                    ch[i * nc + j] = g->chains[i * g->cap_cols + j];
+                    rf[i * nc + j] = g->rich[i * g->cap_cols + j];
+                }
+            g->chains = ch;
+            g->rich = rf;
+        }
         g->cells = cells;
         g->cap_cols = nc;
         g->cap_rows = nr;
@@ -211,6 +227,22 @@ static int grid_set(ox_grid *g, ux_doc *d, size_t r, size_t c, ux_str s)
     g->cells[r * g->cap_cols + c] = s;
     if (r >= g->rows) g->rows = r + 1;
     if (c >= g->cols) g->cols = c + 1;
+    return 0;
+}
+
+/* the blocks of the cell at r, c (set with grid_set first) */
+static int grid_set_chain(ox_grid *g, ux_doc *d, size_t r, size_t c, ux_block *chain, int rich)
+{
+    if (r >= g->rows || c >= g->cols) return 0;
+    if (!g->chains) {
+        g->chains = (ux_block **)ux_arena_alloc(&d->arena, g->cap_rows * g->cap_cols * sizeof(ux_block *));
+        g->rich = (unsigned char *)ux_arena_alloc(&d->arena, g->cap_rows * g->cap_cols);
+        if (!g->chains || !g->rich) return -1;
+        memset(g->chains, 0, g->cap_rows * g->cap_cols * sizeof(ux_block *));
+        memset(g->rich, 0, g->cap_rows * g->cap_cols);
+    }
+    g->chains[r * g->cap_cols + c] = chain;
+    g->rich[r * g->cap_cols + c] = (unsigned char)(rich != 0);
     return 0;
 }
 
@@ -229,12 +261,18 @@ static int grid_emit(ox_grid *g, ux_doc *d)
     if (!g->rows || !g->cols) return 0;
     for (r = 0; r < g->rows && !any; r++)
         for (c = 0; c < g->cols; c++)
-            if (g->cells[r * g->cap_cols + c].n) { any = 1; break; }
+            if (g->cells[r * g->cap_cols + c].n || (g->rich && g->rich[r * g->cap_cols + c])) { any = 1; break; }
     if (!any) return 0;
     b = ux_doc_new_block(d, UX_TABLE);
     if (!b || !ux_doc_table_alloc(b, d, g->rows, g->cols)) return -1;
     for (r = 0; r < g->rows; r++)
-        for (c = 0; c < g->cols; c++) b->cells[r * g->cols + c] = g->cells[r * g->cap_cols + c];
+        for (c = 0; c < g->cols; c++) {
+            b->cells[r * g->cols + c] = g->cells[r * g->cap_cols + c];
+            if (g->rich && g->rich[r * g->cap_cols + c]) {
+                if (!ux_doc_table_rich(b, d)) return -1;
+                b->rich[r * g->cols + c] = g->chains[r * g->cap_cols + c];
+            }
+        }
     b->header_rows = g->header_rows;
     ux_doc_push(d, b);
     return 0;
@@ -473,6 +511,7 @@ typedef struct {
     int     mark_bold; /* pPr/rPr/b */
     int     bold_all;  /* -1 not yet known */
     unsigned prev_fmt; /* formatting a run of white space takes */
+    int     n_blip, n_vml; /* pictures: DrawingML blips, VML image data */
 } dx_para;
 
 /* run and hyperlink state inside a paragraph */
@@ -482,6 +521,7 @@ typedef struct {
     int         link_fmt_set;
     unsigned    link_fmt;   /* a hyperlink takes the formatting of its first run */
     int         math;       /* inside m:oMath: no formatting */
+    int         depth;      /* xml depth of the w:r */
 } dx_run;
 
 static int all_space(const char *s, size_t n)
@@ -517,8 +557,12 @@ static void dx_put(dx_ctx *c, dx_para *pp, dx_run *r, const char *s, size_t n)
     ux_rich_put(&pp->rich, s, n, f, NULL, 0);
 }
 
-/* One table being built: only the outermost table is materialized; nested
- * tables write their text into the current outer cell. */
+/* A table being built. Tables in cells are tables of their own, up to
+ * DX_MAX_TBL deep; deeper ones write their text into the deepest cell. A
+ * cell's paragraphs are made as blocks too, as docling walks a cell: they
+ * stay the cell's own when docling makes it a rich cell. */
+#define DX_MAX_TBL 8
+
 typedef struct {
     ox_grid grid;
     size_t  row, col;    /* current grid position */
@@ -528,24 +572,96 @@ typedef struct {
     ux_buf  cell;
     size_t  rows_header; /* leading rows marked tblHeader */
     int     row_is_header;
+    /* the current cell, for docling's _is_rich_table_cell */
+    int       tc_depth;  /* xml depth of its w:tc */
+    ux_block *mark;      /* the last block before the cell's own */
+    int       n_paras;   /* w:p children */
+    int       n_text;    /* paragraphs in its text */
+    int       rich;      /* other children, pictures, text boxes, formatted runs */
+    int       saved_last_num;
+    unsigned  saved_list_id;
 } dx_table;
 
-static void dx_end_cell(dx_ctx *c, dx_table *t)
+static void dx_begin_cell(dx_ctx *c, dx_table *t, int depth)
+{
+    t->in_cell = 1;
+    t->span = 1;
+    t->vmerge = 0;
+    ux_buf_reset(&t->cell);
+    t->tc_depth = depth;
+    t->mark = c->p->doc->tail;
+    t->n_paras = t->rich = t->n_text = 0;
+    t->saved_last_num = c->last_num_id; /* a cell's lists are its own */
+    t->saved_list_id = c->list_id;
+    c->last_num_id = 0;
+}
+
+static int dx_end_cell(dx_ctx *c, dx_table *t)
 {
     ux_doc *d = c->p->doc;
     ux_buf clean;
     ux_str s;
+    ux_block *chain;
+    int rich;
     long k;
-    if (!t->in_cell) return;
+    if (!t->in_cell) return 0;
     t->in_cell = 0;
+    chain = ux_doc_cut(d, t->mark);
+    rich = chain && (t->rich || t->n_paras > 1);
+    c->last_num_id = t->saved_last_num;
+    c->list_id = t->saved_list_id;
     ux_buf_init(&clean);
-    ux_collapse_ws(&clean, t->cell.p ? t->cell.p : "", t->cell.n);
-    if (t->vmerge == 2 && t->row > 0) s = grid_get(&t->grid, t->row - 1, t->col);
-    else s = ux_doc_str(d, clean.p ? clean.p : "", clean.n);
+    ux_buf_put(&clean, t->cell.p ? t->cell.p : "", t->cell.n);
+    if (t->vmerge == 2 && t->row > 0) { /* the cell above goes on */
+        s = grid_get(&t->grid, t->row - 1, t->col);
+        chain = NULL;
+        rich = 0;
+        if (t->grid.chains && t->row - 1 < t->grid.rows && t->col < t->grid.cols) {
+            chain = t->grid.chains[(t->row - 1) * t->grid.cap_cols + t->col];
+            rich = t->grid.rich[(t->row - 1) * t->grid.cap_cols + t->col];
+        }
+    } else {
+        s = ux_doc_str(d, clean.p ? clean.p : "", clean.n);
+    }
     ux_buf_free(&clean);
-    for (k = 0; k < (t->span > 0 ? t->span : 1); k++) grid_set(&t->grid, d, t->row, t->col + (size_t)k, s);
+    for (k = 0; k < (t->span > 0 ? t->span : 1); k++) {
+        if (grid_set(&t->grid, d, t->row, t->col + (size_t)k, s)) return -1;
+        if (chain && grid_set_chain(&t->grid, d, t->row, t->col + (size_t)k, chain, rich)) return -1;
+    }
     t->col += (size_t)(t->span > 0 ? t->span : 1);
     ux_buf_reset(&t->cell);
+    return 0;
+}
+
+/* The end of a table: a single cell is unwrapped into the document, as
+ * docling does; a table in a cell gives its text to that cell. */
+static int dx_end_table(dx_ctx *c, dx_table *t, dx_table *outer)
+{
+    ux_doc *d = c->p->doc;
+    ox_grid *g = &t->grid;
+    if (dx_end_cell(c, t)) return -1;
+    g->header_rows = t->rows_header ? t->rows_header : 1;
+    if (outer && outer->in_cell) {
+        size_t r, k;
+        for (r = 0; r < g->rows; r++)
+            for (k = 0; k < g->cols; k++) {
+                ux_str x = g->cells[r * g->cap_cols + k];
+                if (outer->cell.n) ux_buf_putc(&outer->cell, ' ');
+                ux_buf_put(&outer->cell, x.p, x.n);
+            }
+    }
+    if (g->rows == 1 && g->cols == 1) {
+        ux_block *b = g->chains ? g->chains[0] : NULL;
+        while (b) {
+            ux_block *next = b->next;
+            ux_doc_push(d, b);
+            b = next;
+        }
+    } else if (grid_emit(g, d)) {
+        return -1;
+    }
+    c->last_num_id = 0;
+    return 0;
 }
 
 static int dx_has_format(const dx_para *pp)
@@ -561,12 +677,19 @@ static void dx_emit_para(dx_ctx *c, dx_para *pp, dx_table *t)
     ux_doc *d = c->p->doc;
     int level = 0, style_num = 0, code = 0, style_depth = 0;
     ux_block *b;
-    if (t) { /* inside a table: paragraph text joins the cell */
-        if (t->in_cell && pp->text.n) {
-            if (t->cell.n) ux_buf_putc(&t->cell, ' ');
-            ux_buf_put(&t->cell, pp->text.p, pp->text.n);
+    if (t) { /* inside a table: paragraph text joins the cell, and the paragraph its blocks */
+        if (!t->in_cell) return;
+        /* docling's _get_cell_text: the paragraphs' text as it is, one per line */
+        if (t->n_text++) ux_buf_putc(&t->cell, '\n');
+        ux_buf_put(&t->cell, pp->text.p ? pp->text.p : "", pp->text.n);
+    }
+    {   /* docling: a paragraph's pictures first, then its text */
+        int k, n = pp->n_blip ? pp->n_blip : pp->n_vml;
+        for (k = 0; k < n && k < 64; k++) {
+            ux_block *pic = ux_doc_new_block(d, UX_PICTURE);
+            if (!pic) return;
+            ux_doc_push(d, pic);
         }
-        return;
     }
     if (pp->style[0]) level = dx_style_level(c, pp->style, &style_num, &code, &style_depth);
     if (!level && pp->outline >= 0 && pp->outline < 9) level = pp->outline + 2;
@@ -616,8 +739,9 @@ static int dx_body(dx_ctx *c, const char *path)
     int ev, rc = 0, in_t = 0;
     dx_para paras[DX_MAX_PARA];
     int np = 0, i;
-    dx_table tbl;
+    dx_table tbls[DX_MAX_TBL];
     int tbl_depth = 0;   /* nesting of w:tbl */
+#define DX_TB (tbl_depth > 0 ? &tbls[(tbl_depth > DX_MAX_TBL ? DX_MAX_TBL : tbl_depth) - 1] : NULL)
     int in_ppr = 0, ppr_depth = 0;
     int in_rpr = 0, rpr_depth = 0, link_depth = 0;
     dx_run run;
@@ -626,8 +750,8 @@ static int dx_body(dx_ctx *c, const char *path)
     ux_buf_init(&b);
     ux_buf_init(&v);
     if ((rc = read_part(p, path, &b)) != 0) { ux_buf_free(&b); return rc; }
-    memset(&tbl, 0, sizeof tbl);
-    ux_buf_init(&tbl.cell);
+    memset(tbls, 0, sizeof tbls);
+    for (i = 0; i < DX_MAX_TBL; i++) ux_buf_init(&tbls[i].cell);
     for (i = 0; i < DX_MAX_PARA; i++) {
         ux_buf_init(&paras[i].text);
         ux_rich_init(&paras[i].rich);
@@ -647,12 +771,22 @@ static int dx_body(dx_ctx *c, const char *path)
             continue;
         }
         if (ev == UX_XML_START) {
+            dx_table *tb = DX_TB;
+            if (tb && tb->in_cell) { /* what makes the cell rich in docling */
+                if (x.depth == tb->tc_depth + 1) {
+                    if (ux_xml_is(&x, "p")) tb->n_paras++;
+                    else if (!ux_xml_is(&x, "tcPr")) tb->rich = 1;
+                } else if (ux_xml_is(&x, "drawing") || ux_xml_is(&x, "pict") || ux_xml_is(&x, "txbxContent")) {
+                    tb->rich = 1;
+                }
+            }
             if (pp && np <= DX_MAX_PARA && !in_ppr && ux_xml_is(&x, "rPr")) { /* run properties */
                 in_rpr = 1;
                 rpr_depth = x.depth;
                 continue;
             }
             if (in_rpr) {
+                unsigned f0 = run.fmt;
                 if (ux_xml_is(&x, "b")) {
                     if (attr_bool(&x, "val", &v, 1)) run.fmt |= UX_F_BOLD;
                 } else if (ux_xml_is(&x, "i")) {
@@ -665,6 +799,8 @@ static int dx_body(dx_ctx *c, const char *path)
                     if (!strcmp(v.p, "subscript")) run.fmt |= UX_F_SUB;
                     else if (!strcmp(v.p, "superscript")) run.fmt |= UX_F_SUP;
                 }
+                /* a formatted run right in a paragraph of the cell */
+                if (run.fmt != f0 && tb && tb->in_cell && run.depth == tb->tc_depth + 2) tb->rich = 1;
                 if (!x.empty) ux_xml_skip(&x);
                 continue;
             }
@@ -685,6 +821,7 @@ static int dx_body(dx_ctx *c, const char *path)
                     q->mark_bold = 0;
                     q->bold_all = -1;
                     q->prev_fmt = 0;
+                    q->n_blip = q->n_vml = 0;
                     ux_rich_reset(&q->rich);
                     if (np == 1) { /* runs and links do not cross paragraphs */
                         memset(&run, 0, sizeof run);
@@ -697,28 +834,31 @@ static int dx_body(dx_ctx *c, const char *path)
             }
             if (!pp || np > DX_MAX_PARA) {
                 if (ux_xml_is(&x, "tbl")) {
-                    if (tbl_depth++ == 0) {
-                        memset(&tbl.grid, 0, sizeof tbl.grid);
-                        tbl.row = (size_t)-1;
-                        tbl.in_cell = 0;
-                        tbl.rows_header = 0;
+                    if (x.empty) continue;
+                    if (tbl_depth++ < DX_MAX_TBL) {
+                        dx_table *t = &tbls[tbl_depth - 1];
+                        memset(&t->grid, 0, sizeof t->grid);
+                        t->row = (size_t)-1;
+                        t->in_cell = 0;
+                        t->rows_header = 0;
                     }
-                } else if (ux_xml_is(&x, "tr") && tbl_depth == 1) {
-                    tbl.row++;
-                    tbl.col = 0;
-                    tbl.row_is_header = 0;
-                } else if (ux_xml_is(&x, "tblHeader") && tbl_depth == 1) {
-                    if (attr_bool(&x, "val", &v, 1) && tbl.row == tbl.rows_header) tbl.rows_header++;
-                } else if (ux_xml_is(&x, "tc") && tbl_depth == 1) {
-                    tbl.in_cell = 1;
-                    tbl.span = 1;
-                    tbl.vmerge = 0;
-                    ux_buf_reset(&tbl.cell);
-                } else if (ux_xml_is(&x, "gridSpan") && tbl_depth == 1 && tbl.in_cell) {
-                    tbl.span = attr_long(&x, "val", &v, 1);
-                    if (tbl.span < 1 || tbl.span > 1000) tbl.span = 1;
-                } else if (ux_xml_is(&x, "vMerge") && tbl_depth == 1 && tbl.in_cell) {
-                    tbl.vmerge = ux_xml_attr(&x, "val", &v) && !strcmp(v.p, "restart") ? 1 : 2;
+                } else if (tbl_depth > DX_MAX_TBL) {
+                    /* too deep: only the text, in the deepest cell */
+                } else if (ux_xml_is(&x, "tr") && tb) {
+                    if (dx_end_cell(c, tb)) { rc = UX_E_NOMEM; break; }
+                    tb->row++;
+                    tb->col = 0;
+                    tb->row_is_header = 0;
+                } else if (ux_xml_is(&x, "tblHeader") && tb) {
+                    if (attr_bool(&x, "val", &v, 1) && tb->row == tb->rows_header) tb->rows_header++;
+                } else if (ux_xml_is(&x, "tc") && tb && tb->row != (size_t)-1 && !x.empty) {
+                    if (dx_end_cell(c, tb)) { rc = UX_E_NOMEM; break; }
+                    dx_begin_cell(c, tb, x.depth);
+                } else if (ux_xml_is(&x, "gridSpan") && tb && tb->in_cell) {
+                    tb->span = attr_long(&x, "val", &v, 1);
+                    if (tb->span < 1 || tb->span > 1000) tb->span = 1;
+                } else if (ux_xml_is(&x, "vMerge") && tb && tb->in_cell) {
+                    tb->vmerge = ux_xml_attr(&x, "val", &v) && !strcmp(v.p, "restart") ? 1 : 2;
                 }
                 continue;
             }
@@ -741,7 +881,9 @@ static int dx_body(dx_ctx *c, const char *path)
                 }
                 continue;
             }
-            if (ux_xml_is(&x, "r")) { run.fmt = 0; continue; }
+            if (ux_xml_is(&x, "r")) { run.fmt = 0; run.depth = x.depth; continue; }
+            if (ux_xml_is(&x, "blip")) { pp->n_blip++; continue; }
+            if (ux_xml_is(&x, "imagedata")) { pp->n_vml++; continue; }
             if (ux_xml_is(&x, "oMath") && !x.empty) { run.math++; continue; }
             if (ux_xml_is(&x, "hyperlink")) {
                 const ox_rel *rel;
@@ -795,19 +937,27 @@ static int dx_body(dx_ctx *c, const char *path)
                 dx_para *q = &paras[np - 1];
                 /* a paragraph nested in a text box is emitted on its own,
                  * before the paragraph that anchors the box */
-                dx_emit_para(c, q, tbl_depth ? &tbl : NULL);
+                dx_emit_para(c, q, DX_TB);
             }
             np--;
             continue;
         }
         if (np) continue;
-        if (ux_xml_is(&x, "tc") && tbl_depth == 1) { dx_end_cell(c, &tbl); continue; }
+        if (ux_xml_is(&x, "tc") && tbl_depth > 0 && tbl_depth <= DX_MAX_TBL) {
+            if (dx_end_cell(c, DX_TB)) { rc = UX_E_NOMEM; break; }
+            continue;
+        }
+        if (ux_xml_is(&x, "tr") && tbl_depth > 0 && tbl_depth <= DX_MAX_TBL) {
+            if (dx_end_cell(c, DX_TB)) { rc = UX_E_NOMEM; break; }
+            continue;
+        }
         if (ux_xml_is(&x, "tbl") && tbl_depth > 0) {
-            if (--tbl_depth == 0) {
-                tbl.grid.header_rows = tbl.rows_header ? tbl.rows_header : 1;
-                if (grid_emit(&tbl.grid, p->doc)) { rc = UX_E_NOMEM; break; }
-                c->last_num_id = 0;
+            if (tbl_depth <= DX_MAX_TBL &&
+                dx_end_table(c, &tbls[tbl_depth - 1], tbl_depth > 1 ? &tbls[tbl_depth - 2] : NULL)) {
+                rc = UX_E_NOMEM;
+                break;
             }
+            tbl_depth--;
             continue;
         }
     }
@@ -817,7 +967,8 @@ static int dx_body(dx_ctx *c, const char *path)
         ux_rich_free(&paras[i].rich);
     }
     ux_buf_free(&href);
-    ux_buf_free(&tbl.cell);
+    for (i = 0; i < DX_MAX_TBL; i++) ux_buf_free(&tbls[i].cell);
+#undef DX_TB
     ux_buf_free(&b);
     ux_buf_free(&v);
     return rc;

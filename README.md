@@ -27,6 +27,7 @@ docling-compatibility goal from [`docs/specs/claude.md`](docs/specs/claude.md).
 | Input: odf, epub | detected by content, parsing planned |
 | Output: md, json, text, html | done |
 | Inline formatting | done for html, md, docx, rtf (bold, italic, underline, strike, sub/superscript, code, links; HTML images as captioned pictures) |
+| Rich table cells, furniture | done for html and docx (cells holding formatting, lists, pictures or tables; HTML `<title>`, `<footer>` and content before the first heading as docling's furniture layer) |
 | Output: yaml, doctags, chunks | planned (P1/P2) |
 | GGUF tokenizer and chunking | planned (P2) |
 
