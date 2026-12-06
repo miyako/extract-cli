@@ -176,6 +176,10 @@ static void test_detect(void)
     CHECK(!strcmp(detect("# Title\n", 8, NULL), "txt"));
     CHECK(!strcmp(detect("a,b\n1,2\n", 8, "CSV"), "csv"));
     CHECK(!strcmp(detect("From: a@b\nTo: c@d\nSubject: x\n\nbody", 34, "txt"), "email"));
+    CHECK(!strcmp(detect("From: a@b\nTo: c@d\nSubject: x\n\nbody", 34, "mhtml"), "mhtml"));
+    CHECK(!strcmp(detect("Subject: x\nContent-Type: multipart/related; boundary=b\n\n", 55, NULL), "mhtml"));
+    CHECK(!strcmp(detect("Subject: x\nTo: c@d\nContent-Type: multipart/related; boundary=b\n\n", 63, NULL), "email"));
+    CHECK(!strcmp(detect("Subject: x\nContent-Type: multipart/related; boundary=b\n\n", 55, "eml"), "email"));
     CHECK(!strcmp(detect("\x7f" "ELF\x02\x01\x01\0\0\0\0\0\0\0\0\0", 16, NULL), "(null)"));
 }
 

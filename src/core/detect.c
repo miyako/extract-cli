@@ -117,6 +117,36 @@ static int looks_like_mail(const uint8_t *d, size_t n)
     return hits >= 2;
 }
 
+/* offset of header `name` (its value) in the leading header block, or -1 */
+static long mail_header_at(const uint8_t *d, size_t n, const char *name)
+{
+    size_t i = 0, lim = n < 16384 ? n : 16384, nl = strlen(name);
+    while (i < lim && d[i] != '\r' && d[i] != '\n') {
+        if (ci_prefix(d + i, lim - i, name) && i + nl < lim && d[i + nl] == ':') return (long)(i + nl + 1);
+        while (i < lim && d[i] != '\n') i++;
+        i++;
+    }
+    return -1;
+}
+
+/* e-mail or MHTML: the extension decides; else a top-level
+ * multipart/related without recipients is a saved web page */
+static const ux_format *mail_kind(const uint8_t *d, size_t n, const char *ext)
+{
+    long ct;
+    if (ext_is(ext, ux_format_by_name("mhtml"))) return ux_format_by_name("mhtml");
+    if (ext_is(ext, ux_format_by_name("email"))) return ux_format_by_name("email");
+    ct = mail_header_at(d, n, "content-type");
+    if (ct >= 0) {
+        size_t i = (size_t)ct;
+        while (i < n && (d[i] == ' ' || d[i] == '\t')) i++;
+        if (ci_prefix(d + i, n - i, "multipart/related") && mail_header_at(d, n, "to") < 0 &&
+            mail_header_at(d, n, "cc") < 0)
+            return ux_format_by_name("mhtml");
+    }
+    return ux_format_by_name("email");
+}
+
 static const ux_format *html_sniff(const uint8_t *d, size_t n)
 {
     size_t i = 0, lim = n < 4096 ? n : 4096;
@@ -179,7 +209,7 @@ const ux_format *ux_detect(const uint8_t *d, size_t n, const char *ext)
     if (looks_binary(d, n)) return NULL;
 
     if ((f = html_sniff(d, n)) != NULL) return f;
-    if (looks_like_mail(d, n)) return ux_format_by_name("email");
+    if (looks_like_mail(d, n)) return mail_kind(d, n, ext);
 
     /* Text formats cannot be told apart reliably from content: use ext. */
     for (f = ux_formats(); f->name; f++)

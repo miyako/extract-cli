@@ -152,6 +152,24 @@ grep -q '^From: 佐藤 花子 &lt;hanako@example.jp&gt;' "$T/out" && ok || bad "
 head -c 2500 "$C/msg_html.msg" > "$T/trunc.msg"
 "$EXE" "$T/trunc.msg" > /dev/null 2>&1; [ $? -le 1 ] && ok || bad "truncated msg does not crash"
 
+# e-mail and MHTML: detection, headers, bodies
+cp "$C/mail_multipart.eml" "$T/mail1"
+expect_rc 0 "eml detected without extension" "$EXE" "$T/mail1"
+grep -q '^From: "Müller, Anna" &lt;anna@example.de&gt;' "$T/out" && ok || bad "eml encoded-word From"
+grep -q '^Date: 2026-05-21T00:15:00+00:00' "$T/out" && ok || bad "eml date in UTC"
+grep -q 'PDF-1.4' "$T/out" && bad "eml shows attachment data" || ok
+expect_rc 0 "eml iso-2022-jp" "$EXE" "$C/mail_jis.eml"
+grep -q '明日の会議は10時からです。' "$T/out" && ok || bad "eml iso-2022-jp body"
+expect_rc 0 "eml format=flowed" "$EXE" "$C/mail_flowed.eml"
+grep -q '^This is a long line that was soft wrapped by the client.$' "$T/out" && ok || bad "eml unflowed"
+cp "$C/page.mhtml" "$T/page1"
+expect_rc 0 "mhtml detected without extension" "$EXE" --to json "$T/page1"
+grep -q 'application/x-mimearchive' "$T/out" && ok || bad "mhtml detected as mhtml"
+printf 'From: a@b.c\nTo: d@e.f\nSubject: s\nContent-Type: multipart/mixed; boundary=x\n\n--x\n' > "$T/cut.eml"
+expect_rc 0 "eml cut after a boundary" "$EXE" "$T/cut.eml"
+printf 'MIME-Version: 1.0\nContent-Type: multipart/related; boundary=x\n\n--x\nContent-Type: image/png\n\nzz\n--x--\n' > "$T/nohtml.mhtml"
+expect_rc 1 "mhtml without html root" "$EXE" "$T/nohtml.mhtml"
+
 # empty input is fine
 expect_rc 0 "empty input" "$EXE" "$C/empty.txt"
 

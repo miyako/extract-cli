@@ -1,0 +1,16 @@
+Résumé et suivi
+
+From: "Müller, Anna" <anna@example.de>
+
+To: Bob Example <bob@example.com>, Carol C <carol@example.com>
+
+Cc: dave@example.com, Erin <erin@example.com>
+
+Date: 2026-05-21T00:15:00+00:00
+
+Bonjour Bob,
+
+Voici le résumé de la réunion. Les décisions sont listées ci-dessous et les actions suivront demain.
+
+-- 
+Anna

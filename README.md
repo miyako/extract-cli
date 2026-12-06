@@ -22,7 +22,8 @@ docling-compatibility goal from [`docs/specs/claude.md`](docs/specs/claude.md).
 | Input: pdf | done (built-in: xref repair, RC4/AES encryption, fonts and CMaps, layout analysis; no OCR or table models) |
 | Input: doc, xls, ppt | done (built-in compound-file reader, BIFF8/BIFF5, Word 97 piece tables, PowerPoint records; legacy encryption is reported, not decrypted) |
 | Input: msg | done (headers, recipients, plain/HTML body; compressed RTF bodies are decompressed) |
-| Input: eml/mhtml, rtf | detected by content, parsing in progress (P1) |
+| Input: eml, mhtml | done (MIME tree, RFC 2047/2231, quoted-printable/base64, format=flowed; MHTML through the HTML parser) |
+| Input: rtf | detected by content, parsing in progress (P1) |
 | Input: odf, epub | detected by content, parsing planned |
 | Output: md, json, text, html | done |
 | Output: yaml, doctags, chunks | planned (P1/P2) |

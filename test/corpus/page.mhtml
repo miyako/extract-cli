@@ -1,0 +1,25 @@
+From: <Saved by Blink>
+Snapshot-Content-Location: https://example.com/
+Subject: Saved page
+Date: Wed, 1 Jul 2026 14:03:05 +0200
+MIME-Version: 1.0
+Content-Type: multipart/related;
+	type="text/html";
+	boundary="----B"
+
+
+------B
+Content-Type: text/html
+Content-Transfer-Encoding: quoted-printable
+Content-Location: https://example.com/
+
+<!DOCTYPE html><html><head><meta charset=3D"windows-1252"><title>Saved page=
+</title></head><body><h1>Saved =93page=94</h1><p>Text with an image: <img s=
+rc=3D"cid:img1"></p><ul><li>one</li><li>two</li></ul></body></html>
+------B
+Content-Type: image/png
+Content-Transfer-Encoding: base64
+Content-ID: <img1>
+
+iVBORw0KGgo=
+------B--

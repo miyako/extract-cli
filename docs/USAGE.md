@@ -87,6 +87,8 @@ JSON line:
 | xls | compound file with a `Workbook` or `Book` stream | Excel 97–2003 (BIFF8) and Excel 5/95 (BIFF5, codepage from the file): the same output as xlsx — a heading per worksheet, one table per region, numbers and dates formatted from the cell's number format, formula results, merged cells |
 | ppt | compound file with a `PowerPoint Document` stream | PowerPoint 97–2003: slides in order through the persist directory (stream order when it is damaged); shapes top to bottom; title placeholders become headings, body text and bulleted paragraphs list items (numbered when the paragraph has automatic numbering), tables rebuilt from their cells' positions; notes pages are skipped |
 | msg | compound file with `__properties_version1.0` | Outlook message, as docling's email backend writes it: the subject as the title, then `From:`, `To:`, `Cc:` and `Date:` (ISO 8601, UTC) lines, then the body split into paragraphs at blank lines. The sender comes from the transport headers' `From:` when present, else the sender name and SMTP address. Bcc recipients and attachments are not shown. A plain-text body wins over an HTML body, which is converted like an HTML file; Unicode and 8-bit properties (decoded with the message codepage) both work |
+| email | RFC 5322 header block (`.eml`) | the same output as msg: subject title, `From:`/`To:`/`Cc:` (encoded words decoded after the address list is split, groups flattened, comment names used), `Date:` converted to UTC, then the body. Body parts are chosen as mailparser chooses them: attachments (named parts, Content-ID parts that are not text, RTF parts, `attachment` dispositions) are skipped; all plain-text parts are used, `format=flowed` joined; else all HTML parts; else every other text part. Charsets come from the part (ISO-2022-JP, Shift_JIS, GBK, ... included) |
+| mhtml | e-mail headers with a top-level `multipart/related` and no recipients, or `.mht`/`.mhtml` | a saved web page: the HTML root of the `multipart/related` part (its `start` part, or the first; the last HTML alternative), converted as an HTML file. Images and other resources are not used |
 
 Text decoding: a BOM always wins; then `--charset`; then BOM-less UTF-16
 by NUL pattern; then UTF-8 if valid, else Windows-1252. Malformed UTF-8 is
@@ -105,8 +107,8 @@ files end instead of looping. 8-bit text is decoded through built-in
 codepage tables (Windows 874 and 1250–1258, Shift_JIS, GBK, UHC, Big5,
 EUC, ISO-2022-JP, ISO-8859-x, KOI8, Mac and DOS codepages).
 
-Detected but not yet parsed (exit 1, `E_FMT`): odf, epub, msg, other
-compound files, rtf, email (eml/mhtml), other zip.
+Detected but not yet parsed (exit 1, `E_FMT`): odf, epub, other
+compound files, rtf, other zip.
 
 ### PDF
 
@@ -214,6 +216,12 @@ compatibility and another spec's choice conflicted, docling won:
 - msg: bold and italic in HTML bodies are not marked (docling keeps
   them as `**` and `*`). A body stored only as compressed RTF gives no
   text until the RTF reader lands; docling gives none either.
+- email: calendar parts (meeting invitations, `.ics` attachments) are
+  not converted; docling adds them under a `Calendar` heading. Bodies in
+  7-bit charsets such as ISO-2022-JP are decoded; docling (through
+  mailparser) leaves them as raw escape sequences.
+- mhtml: as for HTML files, links keep only their text and images give
+  no picture item.
 - Checkbox list items and East Asian list numbering are rendered as plain
   list items.
 - Code fence info strings map to docling's `CodeLanguageLabel` when they

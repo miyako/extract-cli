@@ -19,7 +19,8 @@ static const char *const ext_ppt[] = {"ppt", "pps", "pot", NULL};
 static const char *const ext_msg[] = {"msg", NULL};
 static const char *const ext_cfb[] = {NULL};
 static const char *const ext_rtf[] = {"rtf", NULL};
-static const char *const ext_eml[] = {"eml", "mht", "mhtml", NULL};
+static const char *const ext_eml[] = {"eml", NULL};
+static const char *const ext_mhtml[] = {"mht", "mhtml", NULL};
 static const char *const ext_zip[] = {"zip", NULL};
 
 /* Order matters for --help listings only; detection is explicit below. */
@@ -40,7 +41,8 @@ static const ux_format formats[] = {
     {"msg", "application/vnd.ms-outlook", ext_msg, ux_parse_msg, "Outlook message (headers, plain/HTML/RTF body)"},
     {"cfb", "application/x-ole-storage", ext_cfb, NULL, "other compound file (not a document)"},
     {"rtf", "application/rtf", ext_rtf, NULL, "RTF (planned)"},
-    {"email", "message/rfc822", ext_eml, NULL, "e-mail / MHTML (planned)"},
+    {"email", "message/rfc822", ext_eml, ux_parse_eml, "e-mail (RFC 5322 / MIME: headers, plain or HTML body)"},
+    {"mhtml", "application/x-mimearchive", ext_mhtml, ux_parse_mhtml, "MHTML web archive (its HTML root page)"},
     {"zip", "application/zip", ext_zip, NULL, "ZIP archive (not a document)"},
     {NULL, NULL, NULL, NULL, NULL}};
 
