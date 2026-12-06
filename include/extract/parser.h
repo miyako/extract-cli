@@ -57,6 +57,7 @@ int ux_parse_pdf(const uint8_t *, size_t, const ux_parse_opts *, ux_doc *, ux_er
 int ux_parse_doc(const uint8_t *, size_t, const ux_parse_opts *, ux_doc *, ux_err *);
 int ux_parse_xls(const uint8_t *, size_t, const ux_parse_opts *, ux_doc *, ux_err *);
 int ux_parse_ppt(const uint8_t *, size_t, const ux_parse_opts *, ux_doc *, ux_err *);
+int ux_parse_msg(const uint8_t *, size_t, const ux_parse_opts *, ux_doc *, ux_err *);
 
 #ifdef __cplusplus
 }

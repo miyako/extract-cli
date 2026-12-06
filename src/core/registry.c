@@ -37,7 +37,7 @@ static const ux_format formats[] = {
     {"doc", "application/msword", ext_doc, ux_parse_doc, "Word 97-2003 (headings, lists, tables)"},
     {"xls", "application/vnd.ms-excel", ext_xls, ux_parse_xls, "Excel 97-2003 and 5/95 (BIFF8/BIFF5)"},
     {"ppt", "application/vnd.ms-powerpoint", ext_ppt, ux_parse_ppt, "PowerPoint 97-2003 (slide titles, text)"},
-    {"msg", "application/vnd.ms-outlook", ext_msg, NULL, "Outlook message (planned)"},
+    {"msg", "application/vnd.ms-outlook", ext_msg, ux_parse_msg, "Outlook message (headers, plain/HTML/RTF body)"},
     {"cfb", "application/x-ole-storage", ext_cfb, NULL, "other compound file (not a document)"},
     {"rtf", "application/rtf", ext_rtf, NULL, "RTF (planned)"},
     {"email", "message/rfc822", ext_eml, NULL, "e-mail / MHTML (planned)"},

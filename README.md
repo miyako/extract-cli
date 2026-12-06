@@ -21,7 +21,8 @@ docling-compatibility goal from [`docs/specs/claude.md`](docs/specs/claude.md).
 | Input: docx, xlsx/xlsm, pptx | done (built-in ZIP, DEFLATE and XML readers) |
 | Input: pdf | done (built-in: xref repair, RC4/AES encryption, fonts and CMaps, layout analysis; no OCR or table models) |
 | Input: doc, xls, ppt | done (built-in compound-file reader, BIFF8/BIFF5, Word 97 piece tables, PowerPoint records; legacy encryption is reported, not decrypted) |
-| Input: msg, eml/mhtml, rtf | detected by content, parsing in progress (P1) |
+| Input: msg | done (headers, recipients, plain/HTML body; compressed RTF bodies are decompressed) |
+| Input: eml/mhtml, rtf | detected by content, parsing in progress (P1) |
 | Input: odf, epub | detected by content, parsing planned |
 | Output: md, json, text, html | done |
 | Output: yaml, doctags, chunks | planned (P1/P2) |
@@ -95,6 +96,8 @@ JSON report format and the known differences from docling.
   the PDF samples by hand (pypdf only for the encrypted one);
   `gen_legacy.py` converts the Office samples to doc/xls/ppt with
   LibreOffice and writes an Excel 95 workbook by hand;
+  `gen_mail.py` writes the Outlook and e-mail samples (with
+  `cfbwrite.py`, a small compound-file writer);
   `gen_codepages.py` regenerates the codepage tables;
   `gen_pdf_tables.py` regenerates the glyph list and font tables.
 - `test/fuzz/` — a libFuzzer harness over all parsers and writers, plus a

@@ -7,6 +7,7 @@
 #include "extract/crypto.h"
 #include "extract/xml.h"
 #include "extract/zip.h"
+#include "../../src/parsers/mail.h"
 
 static int failures = 0, checks = 0;
 
@@ -501,6 +502,29 @@ static void test_codepage(void)
     CHECK(ux_cp_is_lead(932, 0x82) && !ux_cp_is_lead(932, 0xB1));
 }
 
+#define L_(lit) lit, sizeof(lit) - 1
+#define MAIL_IS(call, lit) do { ux_buf b_; ux_buf_init(&b_); call; CHECK_STR(b_, lit); ux_buf_free(&b_); } while (0)
+
+static void test_mail(void)
+{
+    char d[40];
+    MAIL_IS(ux_mail_decode_words(&b_, L_("=?UTF-8?B?UsOpc3Vtw6k=?= =?utf-8?q?_et_suivi?="), 1252), "Résumé et suivi");
+    MAIL_IS(ux_mail_decode_words(&b_, L_("=?ISO-2022-JP?B?GyRCOjRGIxsoQg==?="), 1252), "佐藤");
+    MAIL_IS(ux_mail_decode_words(&b_, L_("caf\xe9"), 1252), "café");
+    MAIL_IS(ux_mail_addresses(&b_, L_("Bob <bob@x.com>, carol@x.com (Carol C)"), 1252),
+            "Bob <bob@x.com>, Carol C <carol@x.com>");
+    MAIL_IS(ux_mail_addresses(&b_, L_("Team: dave@x.com, Erin <erin@x.com>;, undisclosed-recipients:;"), 1252),
+            "dave@x.com, Erin <erin@x.com>");
+    MAIL_IS(ux_mail_addresses(&b_, L_("\"Smith, Ann\" <ann@x.com>, nobody"), 1252), "\"Smith, Ann\" <ann@x.com>");
+    MAIL_IS(ux_mail_header(L_("Subject: a\r\n b\r\nTo: x\r\n\r\n"), "subject", &b_), "a b");
+    MAIL_IS(ux_qp_decode(&b_, L_("caf=C3=A9=\r\nx=3D"), 0), "café" "x=");
+    MAIL_IS(ux_b64_decode(&b_, L_("aGkh\nIQ==")), "hi!!");
+    ux_mail_iso_date(d, sizeof d, 1779322500, 540);
+    CHECK(strcmp(d, "2026-05-21T09:15:00+09:00") == 0);
+    ux_mail_iso_date(d, sizeof d, 0, -270);
+    CHECK(strcmp(d, "1969-12-31T19:30:00-04:30") == 0);
+}
+
 int main(void)
 {
     test_utf8();
@@ -514,6 +538,7 @@ int main(void)
     test_xml();
     test_crypto();
     test_codepage();
+    test_mail();
     test_pdf();
     test_md();
     test_html();

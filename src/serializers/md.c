@@ -13,6 +13,7 @@
 typedef struct {
     ux_buf *out;
     int     text_mode; /* 1 = plain text */
+    int     raw;       /* md without escaping */
 } w_ctx;
 
 static void sep_block(w_ctx *c)
@@ -32,14 +33,19 @@ static void put_inline(ux_buf *o, const ux_str *s)
 
 /* docling's post-processing: '_' not preceded by '\\' becomes '\\_', then
  * html.escape(quote=False) turns & < > into entities. */
-static void put_escaped(ux_buf *o, const ux_str *s, int single_line)
+static void put_escaped(const w_ctx *c, const ux_str *s, int single_line)
 {
+    ux_buf *o = c->out;
     size_t i;
     for (i = 0; i < s->n; i++) {
         char ch = s->p[i];
         if (single_line && (ch == '\n' || ch == '\r' || ch == '\t')) ch = ' ';
         if (ch == '\n') { /* docling renders line breaks as Markdown hard breaks */
             ux_buf_puts(o, "  \n");
+            continue;
+        }
+        if (c->raw) {
+            ux_buf_putc(o, ch);
             continue;
         }
         switch (ch) {
@@ -227,7 +233,7 @@ static void write_node(w_ctx *c, const ux_tree *t, size_t id, int indent, int fi
         if (b->ordered) ux_buf_printf(c->out, "%zu. ", nd->ordinal);
         else ux_buf_puts(c->out, "- ");
         if (c->text_mode) put_inline(c->out, &b->text);
-        else put_escaped(c->out, &b->text, 1);
+        else put_escaped(c, &b->text, 1);
         for (i = 0; i < nd->n_children; i++) write_node(c, t, nd->children[i], indent, 0);
         return;
     case UX_HEADING:
@@ -237,7 +243,7 @@ static void write_node(w_ctx *c, const ux_tree *t, size_t id, int indent, int fi
             ux_buf_putc(c->out, ' ');
         }
         if (c->text_mode) put_inline(c->out, &b->text);
-        else put_escaped(c->out, &b->text, 1);
+        else put_escaped(c, &b->text, 1);
         return;
     case UX_CODE:
         sep_block(c);
@@ -253,12 +259,12 @@ static void write_node(w_ctx *c, const ux_tree *t, size_t id, int indent, int fi
     default: /* paragraphs and quotes (docling has no quote label) */
         sep_block(c);
         if (c->text_mode) ux_buf_put(c->out, b->text.p, b->text.n);
-        else put_escaped(c->out, &b->text, 0);
+        else put_escaped(c, &b->text, 0);
         return;
     }
 }
 
-static int write_doc(const ux_doc *d, ux_buf *out, int text_mode)
+static int write_doc(const ux_doc *d, ux_buf *out, int text_mode, int raw)
 {
     ux_tree t;
     w_ctx c;
@@ -266,6 +272,7 @@ static int write_doc(const ux_doc *d, ux_buf *out, int text_mode)
     if (ux_tree_build(d, &t)) { ux_tree_free(&t); return UX_E_NOMEM; }
     c.out = out;
     c.text_mode = text_mode;
+    c.raw = raw;
     for (i = 0; i < t.n_body; i++) write_node(&c, &t, t.body[i], 0, 1);
     if (out->n) ux_buf_putc(out, '\n');
     ux_tree_free(&t);
@@ -274,12 +281,11 @@ static int write_doc(const ux_doc *d, ux_buf *out, int text_mode)
 
 int ux_ser_md(const ux_doc *d, const ux_ser_opts *o, ux_buf *out)
 {
-    (void)o;
-    return write_doc(d, out, 0);
+    return write_doc(d, out, 0, o ? o->md_raw : 0);
 }
 
 int ux_ser_text(const ux_doc *d, const ux_ser_opts *o, ux_buf *out)
 {
     (void)o;
-    return write_doc(d, out, 1);
+    return write_doc(d, out, 1, 0);
 }

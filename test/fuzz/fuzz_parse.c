@@ -24,7 +24,7 @@ int LLVMFuzzerTestOneInput(const uint8_t *data, size_t size)
     ux_doc_init(&doc, (size_t)64 << 20);
     if (ux_parse(data + 1, size - 1, NULL, f, &o, &doc, &err) == 0) {
         for (s = ux_serializers(); s->name; s++) {
-            ux_ser_opts so = {"fuzz", "fuzz", 0, 0};
+            ux_ser_opts so = {"fuzz", "fuzz", 0, 0, 0};
             ux_buf out;
             ux_buf_init(&out);
             s->fn(&doc, &so, &out);

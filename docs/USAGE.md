@@ -86,6 +86,7 @@ JSON line:
 | doc | compound file with a `WordDocument` stream | Word 97–2003: text through the piece table (8-bit and UTF-16 pieces), headings from built-in heading styles, `Heading n`/`Title` style names or outline levels (so localized style names work), bullet and numbered lists from the list tables, tables with merged cells laid out on their cell edges, field results without field codes, inline pictures as pictures. Word 6/95 files give their text as paragraphs |
 | xls | compound file with a `Workbook` or `Book` stream | Excel 97–2003 (BIFF8) and Excel 5/95 (BIFF5, codepage from the file): the same output as xlsx — a heading per worksheet, one table per region, numbers and dates formatted from the cell's number format, formula results, merged cells |
 | ppt | compound file with a `PowerPoint Document` stream | PowerPoint 97–2003: slides in order through the persist directory (stream order when it is damaged); shapes top to bottom; title placeholders become headings, body text and bulleted paragraphs list items (numbered when the paragraph has automatic numbering), tables rebuilt from their cells' positions; notes pages are skipped |
+| msg | compound file with `__properties_version1.0` | Outlook message, as docling's email backend writes it: the subject as the title, then `From:`, `To:`, `Cc:` and `Date:` (ISO 8601, UTC) lines, then the body split into paragraphs at blank lines. The sender comes from the transport headers' `From:` when present, else the sender name and SMTP address. Bcc recipients and attachments are not shown. A plain-text body wins over an HTML body, which is converted like an HTML file; Unicode and 8-bit properties (decoded with the message codepage) both work |
 
 Text decoding: a BOM always wins; then `--charset`; then BOM-less UTF-16
 by NUL pattern; then UTF-8 if valid, else Windows-1252. Malformed UTF-8 is
@@ -210,6 +211,9 @@ compatibility and another spec's choice conflicted, docling won:
   `Title` paragraph comes out as a top-level section header (`##`), as in
   docling's results for .doc; every PowerPoint slide title is a `#`
   heading. Bold and italic inside table cells are not marked.
+- msg: bold and italic in HTML bodies are not marked (docling keeps
+  them as `**` and `*`). A body stored only as compressed RTF gives no
+  text until the RTF reader lands; docling gives none either.
 - Checkbox list items and East Asian list numbering are rendered as plain
   list items.
 - Code fence info strings map to docling's `CodeLanguageLabel` when they

@@ -9,3 +9,4 @@ CMakeUserPresets.json
 crash-*
 leak-*
 timeout-*
+__pycache__/

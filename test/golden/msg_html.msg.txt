@@ -1,0 +1,22 @@
+会議のお知らせ – Q3 review
+
+From: 山田 太郎 <taro@example.jp>
+
+To: Bob Example <bob@example.com>, "Smith, Ann" <ann@example.com>
+
+Cc: Carol <carol@example.com>
+
+Date: 2026-06-02T01:30:00+00:00
+
+# Q3 review
+
+Hello Bob, the meeting moves to Friday & room 5.
+
+- Agenda: budget
+- Notes: snake_case names
+
+| Item   | Owner   |
+|--------|---------|
+| Slides | Ann     |
+
+よろしくお願いします。

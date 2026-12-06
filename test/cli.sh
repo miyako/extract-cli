@@ -141,6 +141,17 @@ head -c 3000 "$C/sales.xls" > "$T/trunc.xls"
 printf '\320\317\021\340\241\261\032\341' > "$T/magic.ppt"
 expect_rc 1 "cfb magic only" "$EXE" "$T/magic.ppt"
 
+# Outlook messages: headers, recipients, bodies, damage
+cp "$C/msg_html.msg" "$T/mail.bin"
+expect_rc 0 "msg detected without extension" "$EXE" "$T/mail.bin"
+grep -q '^To: Bob Example &lt;bob@example.com&gt;, "Smith, Ann"' "$T/out" && ok || bad "msg recipients"
+grep -q 'dave@' "$T/out" && bad "msg shows Bcc" || ok
+grep -q 'agenda body' "$T/out" && bad "msg shows attachment data" || ok
+expect_rc 0 "msg codepage 932" "$EXE" "$C/msg_cp932.msg"
+grep -q '^From: 佐藤 花子 &lt;hanako@example.jp&gt;' "$T/out" && ok || bad "msg transport From"
+head -c 2500 "$C/msg_html.msg" > "$T/trunc.msg"
+"$EXE" "$T/trunc.msg" > /dev/null 2>&1; [ $? -le 1 ] && ok || bad "truncated msg does not crash"
+
 # empty input is fine
 expect_rc 0 "empty input" "$EXE" "$C/empty.txt"
 

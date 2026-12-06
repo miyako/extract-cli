@@ -15,6 +15,7 @@ typedef struct {
     const char *filename;    /* source file name with extension */
     uint64_t    binary_hash; /* see ux_binary_hash */
     int         json_indent; /* default 2 */
+    int         md_raw;      /* md: no escaping of & < > _ (internal use) */
 } ux_ser_opts;
 
 typedef int (*ux_ser_fn)(const ux_doc *d, const ux_ser_opts *o, ux_buf *out);
