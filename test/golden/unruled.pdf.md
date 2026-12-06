@@ -15,3 +15,15 @@ Yields per plot are listed below, without any rules between the cells.
 | East field |     3.7 |      3.1 |    2.5 |
 
 The east field was planted late in the season.
+
+Site visits are summarised in words:
+
+| Site                                  | North plot    | South plot    | East field               |
+|---------------------------------------|---------------|---------------|--------------------------|
+| Soil                                  | Clay          | Sandy loam    | Clay with gravel patches |
+| Access                                | Easy: by road | Difficult     | Moderate                 |
+| Basin setting (river and tributaries) | Upper basin   | Lower basin   | Delta                    |
+| Irrigation                            | Drip          | Flood         | None                     |
+| Notes                                 | Good drainage | Wet in spring | Planted late             |
+
+All sites were visited twice.

@@ -155,12 +155,17 @@ The PDF reader is built in (no PDFium or other library):
   Rules around pictures, and grids of very short labels, are not taken
   as tables.
   Tables drawn without rules are found from the text alone: rows whose
-  pieces keep to the same three or more columns, short wrapped labels
-  under the first column, and header lines stacked above. Such a block
-  is kept only when its cells are short and mostly data (numbers, ticks,
-  codes) and its rows share a baseline, so author blocks, equations,
-  side-by-side lists, chart labels and the body text of a neighbouring
-  page column stay text. Text drawn inside a figure is never a table.
+  pieces keep to the same three or more columns, and header lines
+  stacked above. A line with nothing in the first column, or indented
+  there, continues the cell text of the row above (a row of numbers
+  stays a row). Such a block is kept when its cells are short and mostly
+  data (numbers, ticks, codes) and its rows share a baseline; a table of
+  words needs five rows or more, every column flush left or right, and
+  lines that do not read as running text (lowercase starts, hyphenated
+  breaks). Author blocks, equations, side-by-side lists, chart labels,
+  newspaper columns and the body text of a neighbouring page column stay
+  text. Text drawn inside a figure is never a table; a bold first row is
+  the header.
 - **JSON** carries `prov` (page and bottom-left bounding box) for every
   item and the page sizes.
 
@@ -245,8 +250,8 @@ compatibility and another spec's choice conflicted, docling won:
 - `prov` is empty for non-paged formats, as in docling; PDF items carry
   the page and a bounding box.
 - PDF: docling uses layout and table-structure models; extract uses
-  geometry only. Tables without rules need three columns of mostly
-  data (docling's model finds any table, and keeps right-to-left cell
+  geometry only. Tables without rules need three columns, and five
+  aligned rows when they hold words (docling's model finds any table, and keeps right-to-left cell
   text in visual order), heading detection relies on font size, weight and section
   numbers, and figure text is only removed for images and small-text
   form XObjects (vector drawings keep their labels).

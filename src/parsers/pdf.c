@@ -1436,6 +1436,20 @@ static int line_has_digit(const layout *L, const pline *l)
     return 0;
 }
 
+/* only a number: digits and signs, no letters */
+static int line_numeric(const layout *L, const pline *l)
+{
+    size_t k;
+    int dig = 0;
+    for (k = 0; k < l->n; k++) {
+        unsigned char c = (unsigned char)L->text.p[l->off + k];
+        if (c >= '0' && c <= '9') dig = 1;
+        else if (!strchr(" .,%+-()$/", c) && c < 0x80) return 0;
+        else if (c >= 0x80 && c != 0xE2 && c != 0x88 && c != 0x92 && c != 0x82 && c != 0xAC) return 0; /* − € */
+    }
+    return dig;
+}
+
 /* one or two letters or signs: OCR specks, figure labels */
 static int line_tiny(const layout *L, const pline *l) { return l->nchars <= 2 && !line_has_digit(L, l); }
 
@@ -1642,7 +1656,38 @@ static int ut_make(layout *L, size_t page, const size_t *ix, const ut_row *rows,
         if (aligned * 10 < nrk * 7) goto out;
         if (nsz && ssum / (double)nsz < 0.7 * body_size(L)) goto out;
     }
-    if (!body || data * 2 < body) goto out; /* words, not data */
+    if (!body) goto out;
+    if (data * 2 < body) { /* words: only with five rows or more, every column flush left or right */
+        size_t kc, ntl = 0, lower = 0, hyph = 0;
+        if (nrk < 5) goto out;
+        for (i = base; i < rows[e - 1].b; i++) { /* running text: lines go on in lowercase, words break */
+            const pline *l = &L->v[ix[i]];
+            const char *t2 = L->text.p + l->off;
+            if (col[i - base] < 0 || drop[col[i - base]]) continue;
+            ntl++;
+            if (t2[0] >= 'a' && t2[0] <= 'z') lower++;
+            if (l->n >= 2 && t2[l->n - 1] == '-' && t2[l->n - 2] != ' ') hyph++;
+        }
+        if (lower * 10 >= ntl * 3 || hyph * 20 >= ntl) goto out;
+        for (kc = 1; kc < nkeep; kc++) {
+            double lo = 1e30, hi = -1e30;
+            size_t nl = 0, al = 0, ar = 0;
+            for (i = base; i < rows[e - 1].b; i++)
+                if (col[i - base] == (int)keep[kc]) {
+                    const pline *l = &L->v[ix[i]];
+                    if (l->x0 < lo) lo = l->x0;
+                    if (l->x1 > hi) hi = l->x1;
+                }
+            for (i = base; i < rows[e - 1].b; i++)
+                if (col[i - base] == (int)keep[kc]) {
+                    const pline *l = &L->v[ix[i]];
+                    nl++;
+                    al += l->x0 - lo <= 1.5;
+                    ar += hi - l->x1 <= 1.5;
+                }
+            if (!nl || (al * 10 < nl * 9 && ar * 10 < nl * 9)) goto out;
+        }
+    }
     /* emit */
     memset(&t, 0, sizeof t);
     t.page = page;
@@ -1672,7 +1717,19 @@ static int ut_make(layout *L, size_t page, const size_t *ix, const ut_row *rows,
                         else body_digit = 1;
                     }
             }
-        t.header_rows = !head_digit && body_digit ? 1 : 0;
+        { /* or a bold first row over a body that is not */
+            int hb = 1, bb = 1, rr;
+            for (i = base; i < rows[e - 1].b; i++) {
+                const pline *l = &L->v[ix[i]];
+                size_t ri;
+                if (col[i - base] < 0 || drop[col[i - base]]) continue;
+                for (rr = (int)s; rr < (int)e && !(i >= rows[rr].a && i < rows[rr].b); rr++) ;
+                ri = rowmap[(size_t)rr - s];
+                if (ri == rkeep[0]) hb &= l->bold;
+                else bb &= l->bold;
+            }
+            t.header_rows = (!head_digit && body_digit) || (hb && !bb) ? 1 : 0;
+        }
     }
     for (i = base; i < rows[e - 1].b; i++) { /* the lines in kept cells are the table's */
         pline *l = &L->v[ix[i]];
@@ -1777,6 +1834,27 @@ static int unruled_tables(layout *L, size_t page, size_t first, size_t last, con
             if (nb && outside) { /* text beside the table (the other page column) */
                 cont[e - s] = 2;
                 continue;
+            }
+            if (nb && gap <= 0.6 * h) {
+                /* the wrapped text of the row above: nothing in the first
+                 * column, or a line indented there; a row of numbers is a row */
+                int fits = 1, numeric = 1, in0 = 0, indented = 0;
+                for (i = w->a; i < w->b; i++) {
+                    const pline *l = &L->v[ix[i]];
+                    int kc;
+                    if (line_tiny(L, l)) continue;
+                    kc = ut_col_of((const double(*)[2])cols, ncols, l);
+                    if (kc < 0) fits = 0;
+                    else if (kc == 0) {
+                        in0 = 1;
+                        if (l->x0 > cols[0][0] + 0.4 * l->size) indented = 1;
+                    } else if (!line_numeric(L, l)) numeric = 0;
+                }
+                if (fits && (!in0 || indented) && !numeric) {
+                    cont[e - s] = 1;
+                    prevbot = w->bot;
+                    continue;
+                }
             }
             if (nb >= 2) {
                 if (gap > 1.2 * h) break;

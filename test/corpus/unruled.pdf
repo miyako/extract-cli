@@ -9,7 +9,7 @@ endobj
 << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> >>
 endobj
 4 0 obj
-<< /Length 1219 >>
+<< /Length 2415 >>
 stream
 BT /F2 14 Tf 72 740 Td (Field trial results) Tj ET
 BT /F1 10 Tf 90 715 Td (Ana Lima) Tj ET
@@ -39,6 +39,34 @@ BT /F1 10 Tf 200 587 Td (3.7) Tj ET
 BT /F1 10 Tf 290 587 Td (3.1) Tj ET
 BT /F1 10 Tf 380 587 Td (2.5) Tj ET
 BT /F1 10 Tf 72 557 Td (The east field was planted late in the season.) Tj ET
+BT /F1 10 Tf 72 521 Td (Site visits are summarised in words:) Tj ET
+BT /F2 9 Tf 72 499 Td (Site) Tj ET
+BT /F2 9 Tf 180 499 Td (North plot) Tj ET
+BT /F2 9 Tf 280 499 Td (South plot) Tj ET
+BT /F2 9 Tf 380 499 Td (East field) Tj ET
+BT /F1 9 Tf 72 488 Td (Soil) Tj ET
+BT /F1 9 Tf 180 488 Td (Clay) Tj ET
+BT /F1 9 Tf 280 488 Td (Sandy loam) Tj ET
+BT /F1 9 Tf 380 488 Td (Clay with) Tj ET
+BT /F1 9 Tf 380 477 Td (gravel patches) Tj ET
+BT /F1 9 Tf 72 466 Td (Access) Tj ET
+BT /F1 9 Tf 180 466 Td (Easy: by road) Tj ET
+BT /F1 9 Tf 280 466 Td (Difficult) Tj ET
+BT /F1 9 Tf 380 466 Td (Moderate) Tj ET
+BT /F1 9 Tf 72 455 Td (Basin setting \(river) Tj ET
+BT /F1 9 Tf 180 455 Td (Upper basin) Tj ET
+BT /F1 9 Tf 280 455 Td (Lower basin) Tj ET
+BT /F1 9 Tf 380 455 Td (Delta) Tj ET
+BT /F1 9 Tf 78 444 Td (and tributaries\)) Tj ET
+BT /F1 9 Tf 72 433 Td (Irrigation) Tj ET
+BT /F1 9 Tf 180 433 Td (Drip) Tj ET
+BT /F1 9 Tf 280 433 Td (Flood) Tj ET
+BT /F1 9 Tf 380 433 Td (None) Tj ET
+BT /F1 9 Tf 72 422 Td (Notes) Tj ET
+BT /F1 9 Tf 180 422 Td (Good drainage) Tj ET
+BT /F1 9 Tf 280 422 Td (Wet in spring) Tj ET
+BT /F1 9 Tf 380 422 Td (Planted late) Tj ET
+BT /F1 10 Tf 72 397 Td (All sites were visited twice.) Tj ET
 endstream
 endobj
 5 0 obj
@@ -54,10 +82,10 @@ xref
 0000000058 00000 n 
 0000000115 00000 n 
 0000000251 00000 n 
-0000001522 00000 n 
-0000001592 00000 n 
+0000002718 00000 n 
+0000002788 00000 n 
 trailer
 << /Size 7 /Root 1 0 R >>
 startxref
-1667
+2863
 %%EOF
