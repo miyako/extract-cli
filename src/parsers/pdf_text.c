@@ -1,6 +1,8 @@
 /* pdf_text.c - content-stream interpreter: graphics and text state, text
- * showing operators, form XObjects; produces positioned text runs and the
- * boxes of images. Paths, colours and shading are ignored. */
+ * showing operators, form XObjects; produces positioned text runs, the
+ * boxes of images and the straight horizontal and vertical lines painted
+ * (stroked segments and thin filled rectangles: table rules). Curves,
+ * colours other than white, and shading are ignored. */
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -37,7 +39,16 @@ typedef struct {
     pdf_font *font;
     double    size, tc, tw, th, tl, rise;
     int       mode;
+    double    lw;                   /* line width (user space) */
+    int       fill_white, stroke_white, fill_chroma;
 } gstate;
+
+#define PATH_MAX_PTS 4096
+
+typedef struct {
+    double x, y;
+    int    move;                    /* starts a subpath */
+} ppt;
 
 typedef struct {
     pdf         *p;
@@ -59,7 +70,101 @@ typedef struct {
     int          cur_form;    /* invocation id runs are tagged with */
     size_t       ops;         /* operator budget against pathological streams */
     int          warned;
+    ppt          path[PATH_MAX_PTS]; /* the current path, in page space */
+    int          npath, curved;
 } interp;
+
+static void add_rule(interp *in, double x0, double y0, double x1, double y1)
+{
+    pdf_runs *o = in->out;
+    double t;
+    if (x0 > x1) t = x0, x0 = x1, x1 = t;
+    if (y0 > y1) t = y0, y0 = y1, y1 = t;
+    if (x1 < 0 || y1 < 0 || x0 > in->pw || y0 > in->ph) return;
+    if (o->nrule >= 200000) return;
+    if (o->nrule == o->caprule) {
+        size_t nc = o->caprule ? o->caprule * 2 : 64;
+        double(*nv)[4] = (double(*)[4])realloc(o->rule, nc * sizeof *nv);
+        if (!nv) return;
+        o->rule = nv;
+        o->caprule = nc;
+    }
+    o->rule[o->nrule][0] = x0;
+    o->rule[o->nrule][1] = y0;
+    o->rule[o->nrule][2] = x1;
+    o->rule[o->nrule][3] = y1;
+    o->nrule++;
+}
+
+static void path_add(interp *in, double ux, double uy, int move)
+{
+    mat m = in->gs[in->ngs].ctm;
+    if (in->npath >= PATH_MAX_PTS) return;
+    in->path[in->npath].x = ux * m.a + uy * m.c + m.e;
+    in->path[in->npath].y = ux * m.b + uy * m.d + m.f;
+    in->path[in->npath].move = move;
+    in->npath++;
+}
+
+/* paint the current path: straight axis-aligned strokes, and filled
+ * rectangles thin enough to be rules, become rules */
+static void paint(interp *in, int stroke, int fill)
+{
+    gstate *g = &in->gs[in->ngs];
+    int i = 0;
+    double sc = sqrt(fabs(g->ctm.a * g->ctm.d - g->ctm.b * g->ctm.c)), lw = g->lw * sc;
+    if (in->artifact) stroke = fill = 0;
+    if (g->stroke_white) stroke = 0;
+    if (g->fill_white) fill = 0;
+    while (i < in->npath) {
+        int j = i + 1, k;
+        double x0 = in->path[i].x, y0 = in->path[i].y, x1 = x0, y1 = y0;
+        while (j < in->npath && !in->path[j].move) j++;
+        for (k = i; k < j; k++) {
+            if (in->path[k].x < x0) x0 = in->path[k].x;
+            if (in->path[k].x > x1) x1 = in->path[k].x;
+            if (in->path[k].y < y0) y0 = in->path[k].y;
+            if (in->path[k].y > y1) y1 = in->path[k].y;
+        }
+        if (stroke && lw < 6) {
+            for (k = i + 1; k < j; k++) {
+                double ax = in->path[k - 1].x, ay = in->path[k - 1].y, bx = in->path[k].x, by = in->path[k].y;
+                if (fabs(ay - by) < 0.5 && fabs(ax - bx) >= 2) add_rule(in, ax, ay, bx, ay);
+                else if (fabs(ax - bx) < 0.5 && fabs(ay - by) >= 2) add_rule(in, ax, ay, ax, by);
+            }
+        }
+        if (fill && !in->curved && j - i >= 3) { /* a thin box: a rule along its middle */
+            double w = x1 - x0, h = y1 - y0;
+            if (h <= 2.5 && w >= 2) add_rule(in, x0, (y0 + y1) / 2, x1, (y0 + y1) / 2);
+            else if (w <= 2.5 && h >= 2) add_rule(in, (x0 + x1) / 2, y0, (x0 + x1) / 2, y1);
+            else if (!g->fill_chroma && h <= 60 && w >= 20 && j - i <= 5) { /* a shaded cell or row: its edges */
+                add_rule(in, x0, y0, x1, y0);
+                add_rule(in, x0, y1, x1, y1);
+                add_rule(in, x0, y0, x0, y1);
+                add_rule(in, x1, y0, x1, y1);
+            }
+        }
+        i = j;
+    }
+    in->npath = 0;
+    in->curved = 0;
+}
+
+static int is_white(int n, const double *v)
+{
+    if (n == 1) return v[0] >= 0.99;
+    if (n == 3) return v[0] >= 0.99 && v[1] >= 0.99 && v[2] >= 0.99;
+    if (n == 4) return v[0] <= 0.01 && v[1] <= 0.01 && v[2] <= 0.01 && v[3] <= 0.01;
+    return 0;
+}
+
+/* a colour that is not a shade of grey */
+static int is_chroma(int n, const double *v)
+{
+    if (n == 3) return fabs(v[0] - v[1]) > 0.06 || fabs(v[1] - v[2]) > 0.06;
+    if (n == 4) return fabs(v[0] - v[1]) > 0.06 || fabs(v[1] - v[2]) > 0.06;
+    return 0;
+}
 
 static int add_run(interp *in, pdf_run *r)
 {
@@ -424,6 +529,71 @@ static int run_stream(interp *in, const uint8_t *s, size_t n, pdf_obj *res)
             case 'Q':
                 if (in->ngs > base_gs) in->ngs--;
                 break;
+            case 'm':
+                if (NUMS(2)) path_add(in, v[0], v[1], 1);
+                break;
+            case 'l':
+                if (NUMS(2)) path_add(in, v[0], v[1], in->npath == 0);
+                break;
+            case 'c': case 'v': case 'y':
+                in->curved = 1;
+                if (t.kw[0] == 'c' && NUMS(6)) path_add(in, v[4], v[5], in->npath == 0);
+                else if (NUMS(4)) path_add(in, v[2], v[3], in->npath == 0);
+                break;
+            case 'h':
+                if (in->npath) { /* close: back to the subpath's start */
+                    int k = in->npath - 1;
+                    while (k > 0 && !in->path[k].move) k--;
+                    if (in->npath < PATH_MAX_PTS) {
+                        in->path[in->npath] = in->path[k];
+                        in->path[in->npath].move = 0;
+                        in->npath++;
+                    }
+                }
+                break;
+            case 'S':
+                paint(in, 1, 0);
+                break;
+            case 's':
+                if (in->npath) {
+                    int k = in->npath - 1;
+                    while (k > 0 && !in->path[k].move) k--;
+                    if (in->npath < PATH_MAX_PTS) {
+                        in->path[in->npath] = in->path[k];
+                        in->path[in->npath].move = 0;
+                        in->npath++;
+                    }
+                }
+                paint(in, 1, 0);
+                break;
+            case 'f': case 'F':
+                paint(in, 0, 1);
+                break;
+            case 'B':
+                paint(in, 1, 1);
+                break;
+            case 'b':
+                paint(in, 1, 1);
+                break;
+            case 'n':
+                in->npath = 0;
+                in->curved = 0;
+                break;
+            case 'w':
+                if (NUMS(1)) g->lw = v[0];
+                break;
+            case 'g':
+                if (NUMS(1)) g->fill_white = is_white(1, v), g->fill_chroma = 0;
+                break;
+            case 'G':
+                if (NUMS(1)) g->stroke_white = is_white(1, v);
+                break;
+            case 'k':
+                if (NUMS(4)) g->fill_white = is_white(4, v), g->fill_chroma = is_chroma(4, v);
+                break;
+            case 'K':
+                if (NUMS(4)) g->stroke_white = is_white(4, v);
+                break;
             case '\'':
                 in->tlm = mul((mat){1, 0, 0, 1, 0, -g->tl}, in->tlm);
                 in->tm = in->tlm;
@@ -443,7 +613,32 @@ static int run_stream(interp *in, const uint8_t *s, size_t n, pdf_obj *res)
                 break;
             }
         } else if (t.kwn == 2) {
-            if (is_kw(&t, "cm") && NUMS(6)) {
+            if (is_kw(&t, "re") && NUMS(4)) {
+                path_add(in, v[0], v[1], 1);
+                path_add(in, v[0] + v[2], v[1], 0);
+                path_add(in, v[0] + v[2], v[1] + v[3], 0);
+                path_add(in, v[0], v[1] + v[3], 0);
+                path_add(in, v[0], v[1], 0);
+            } else if (is_kw(&t, "f*")) paint(in, 0, 1);
+            else if (is_kw(&t, "B*") || is_kw(&t, "b*")) paint(in, 1, 1);
+            else if (is_kw(&t, "rg") && NUMS(3)) g->fill_white = is_white(3, v), g->fill_chroma = is_chroma(3, v);
+            else if (is_kw(&t, "RG") && NUMS(3)) g->stroke_white = is_white(3, v);
+            else if (is_kw(&t, "sc") || is_kw(&t, "SC")) {
+                int cnt = 0, w = 0;
+                while (cnt < nops && cnt < 4 && pdf_num(ops[nops - 1 - cnt], &v[0])) cnt++;
+                if (cnt == 1 || cnt == 3 || cnt == 4) {
+                    double cv[4];
+                    int q;
+                    for (q = 0; q < cnt; q++) pdf_num(ops[nops - cnt + q], &cv[q]);
+                    w = is_white(cnt, cv);
+                    if (t.kw[0] == 's') g->fill_chroma = is_chroma(cnt, cv);
+                }
+                if (t.kw[0] == 's') g->fill_white = w;
+                else g->stroke_white = w;
+            } else if ((is_kw(&t, "cs") || is_kw(&t, "CS")) && nops >= 1) {
+                if (t.kw[0] == 'c') g->fill_white = 0, g->fill_chroma = 0;
+                else g->stroke_white = 0;
+            } else if (is_kw(&t, "cm") && NUMS(6)) {
                 mat m = {v[0], v[1], v[2], v[3], v[4], v[5]};
                 g->ctm = mul(m, g->ctm);
             } else if (is_kw(&t, "BT")) {
@@ -495,6 +690,18 @@ static int run_stream(interp *in, const uint8_t *s, size_t n, pdf_obj *res)
                     g->size = pdf_num_or(in->p, fo->u.a.v[1], g->size);
                 }
             }
+        } else if (is_kw(&t, "scn") || is_kw(&t, "SCN")) {
+            int fillc = t.kw[0] == 's', cnt = 0, w = 0;
+            while (cnt < nops && cnt < 4 && pdf_num(ops[nops - 1 - cnt], &v[0])) cnt++;
+            if (cnt == 1 || cnt == 3 || cnt == 4) {
+                double cv[4];
+                int q;
+                for (q = 0; q < cnt; q++) pdf_num(ops[nops - cnt + q], &cv[q]);
+                w = is_white(cnt, cv);
+                if (fillc) g->fill_chroma = is_chroma(cnt, cv);
+            }
+            if (fillc) g->fill_white = w;
+            else g->stroke_white = w;
         } else if (is_kw(&t, "BDC") || is_kw(&t, "BMC")) {
             /* pagination artifacts (running headers, footers, page numbers)
              * are not content; other artifact types are kept */
@@ -566,6 +773,7 @@ int pdf_page_runs(pdf *p, pdf_obj *page, pdf_obj *resources, const pdf_pagebox *
     in->gs[0].ctm = mul(shift, rot);
     in->gs[0].th = 1;
     in->gs[0].size = 0;
+    in->gs[0].lw = 1;
     in->tm = in->tlm = IDENT;
     contents = pdf_dget(p, page, "Contents");
     ux_buf_init(&b);

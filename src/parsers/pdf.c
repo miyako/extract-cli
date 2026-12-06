@@ -160,6 +160,7 @@ typedef struct {
     size_t  npages;
     /* size histogram (half points) weighted by characters */
     double  hist[400];
+    pdf_tablelist tabs; /* tables drawn with rules */
 } layout;
 
 static int is_bullet_cp(uint32_t cp)
@@ -252,7 +253,7 @@ static uint32_t mirror(uint32_t c)
  * letters are mostly RTL: reverse the order of runs, reverse characters
  * inside RTL runs (mirroring brackets) and keep LTR runs (Latin words,
  * numbers) as they are. Returns 1 if the line was converted. */
-static int bidi_line(ux_buf *text, size_t off)
+int pdf_bidi_line(ux_buf *text, size_t off)
 {
     size_t n = text->n - off, k = 0, m = 0, i, nrtl = 0, nltr = 0;
     uint32_t *cp;
@@ -397,7 +398,7 @@ static int emit_line(layout *L, const pdf_runs *R, const size_t *ix, size_t n, s
         while (w > l.off && L->text.p[w - 1] == ' ') w--;
         L->text.n = w;
     }
-    l.rtl = bidi_line(&L->text, l.off);
+    l.rtl = pdf_bidi_line(&L->text, l.off);
     l.n = L->text.n - l.off;
     if (!l.n || wsum <= 0) {
         L->text.n = l.off;
@@ -447,6 +448,7 @@ static int build_lines(layout *L, const pdf_runs *R, size_t page)
         size_t best = (size_t)-1, k, look;
         double best_ov = 0, rh = r->y1 - r->y0;
         if (r->dir_x < 0.95) continue; /* only left-to-right horizontal text */
+        if (r->table) continue;        /* in a table's cell */
         look = nl > 6 ? nl - 6 : 0;
         for (k = nl; k > look; k--) {
             idxv *ln = &lines[k - 1];
@@ -918,7 +920,8 @@ typedef struct {
     double size;
     size_t nchars, nlines;
     int    bold, mono, italic;
-    int    marker, pic;
+    int    marker, pic; /* pic: 1 picture, 2 table */
+    size_t tab;         /* table index (pic 2) */
     size_t mk;          /* bytes of list marker (with its space) just before off */
     double last_x1;
     int    ends_hyphen;
@@ -1107,7 +1110,8 @@ static int leaf_paras(layout *L, paras *P, item *v, size_t n, size_t page)
             }
             p = &P->v[P->n++];
             memset(p, 0, sizeof *p);
-            p->pic = 1;
+            p->pic = v[i].pic;
+            p->tab = v[i].idx;
             p->page = page;
             p->x0 = v[i].x0;
             p->y0 = v[i].y0;
@@ -1314,7 +1318,26 @@ static int emit(ux_doc *doc, const layout *L, const paras *P)
             page++;
         }
         page = p->page;
-        if (p->pic) {
+        if (p->pic == 2) {
+            const pdf_table *tb = &L->tabs.v[p->tab];
+            size_t c;
+            b = ux_doc_new_block(doc, UX_TABLE);
+            if (!b) return UX_E_NOMEM;
+            if (!ux_doc_table_alloc(b, doc, tb->rows, tb->cols)) return UX_E_NOMEM;
+            for (c = 0; c < tb->rows * tb->cols; c++) {
+                b->cells[c] = ux_doc_str(doc, L->tabs.text.p + tb->off[c], tb->len[c]);
+                if (!b->cells[c].p) return UX_E_NOMEM;
+            }
+            b->header_rows = tb->header_rows;
+            if (tb->n_merges) {
+                b->merges = (ux_range *)ux_arena_alloc(&doc->arena, tb->n_merges * sizeof *b->merges);
+                if (!b->merges) return UX_E_NOMEM;
+                memcpy(b->merges, tb->merges, tb->n_merges * sizeof *b->merges);
+                b->n_merges = tb->n_merges;
+            }
+            ux_doc_push(doc, b);
+            last_list = 0;
+        } else if (p->pic) {
             b = ux_doc_new_block(doc, UX_PICTURE);
             if (!b) return UX_E_NOMEM;
             ux_doc_push(doc, b);
@@ -1421,6 +1444,22 @@ static int page_layout(layout *L, paras *P, size_t page)
         }
         k++;
     }
+    for (k = 0; k < L->tabs.n; k++) { /* tables, placed as pictures are */
+        const pdf_table *tb = &L->tabs.v[k];
+        item it;
+        if (tb->page != page) continue;
+        memset(&it, 0, sizeof it);
+        it.x0 = tb->x0;
+        it.y0 = tb->y0;
+        it.x1 = tb->x1;
+        it.y1 = tb->y1;
+        it.pic = 2;
+        it.idx = k;
+        if (item_push(&items, it)) {
+            rc = -1;
+            goto out;
+        }
+    }
     sizes = (double *)malloc((last - first + 1) * sizeof *sizes);
     if (!sizes) {
         rc = -1;
@@ -1433,7 +1472,7 @@ static int page_layout(layout *L, paras *P, size_t page)
         int inside = 0;
         if (l->furniture) continue;
         for (k = 0; k < items.n; k++) /* text drawn on a picture belongs to it */
-            if (items.v[k].pic && cx > items.v[k].x0 && cx < items.v[k].x1 && cy > items.v[k].y0 && cy < items.v[k].y1)
+            if (items.v[k].pic == 1 && cx > items.v[k].x0 && cx < items.v[k].x1 && cy > items.v[k].y0 && cy < items.v[k].y1)
                 inside = 1;
         if (inside) continue;
         memset(&it, 0, sizeof it);
@@ -1533,6 +1572,8 @@ int ux_parse_pdf(const uint8_t *data, size_t len, const ux_parse_opts *o, ux_doc
                 L.ph[i] = w;
             }
         }
+        if (!L.turn[i] && pdf_find_tables(&R, i + 1, &L.tabs))
+            ux_doc_warn(doc, UX_E_NOMEM, i + 1, "pdf: page %zu: out of memory", i + 1);
         if (build_lines(&L, &R, i + 1)) ux_doc_warn(doc, UX_E_NOMEM, i + 1, "pdf: page %zu: out of memory", i + 1);
         for (k = 0; k < R.nimg; k++) {
             if (L.nimg == L.capimg) {
@@ -1548,9 +1589,14 @@ int ux_parse_pdf(const uint8_t *data, size_t len, const ux_parse_opts *o, ux_doc
             L.img_page[L.nimg] = i + 1;
             L.nimg++;
         }
+        if (getenv("EXTRACT_PDF_DEBUG") && !strcmp(getenv("EXTRACT_PDF_DEBUG"), "rules"))
+            for (k = 0; k < R.nrule; k++)
+                fprintf(stderr, "p%zu %7.2f %7.2f %7.2f %7.2f RULE\n", i + 1, R.rule[k][0], R.rule[k][1], R.rule[k][2],
+                        R.rule[k][3]);
         free(R.v);
         free(R.img);
         free(R.form);
+        free(R.rule);
         ux_buf_free(&R.text);
     }
     mark_furniture(&L);
@@ -1596,6 +1642,7 @@ done:
     free(L.turn);
     free(L.img);
     free(L.img_page);
+    pdf_tables_free(&L.tabs);
     ux_buf_free(&L.text);
     free(P.v);
     ux_buf_free(&P.text);

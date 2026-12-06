@@ -142,13 +142,24 @@ The PDF reader is built in (no PDFium or other library):
   docling's section headers, `##`), list items (bullets stripped; `1.`
   numbered; `(a)` and `[1]` kept in the text), monospaced blocks as code,
   images and figure-like form XObjects as pictures (`<!-- image -->`;
-  text drawn on them is dropped, as in docling).
+  text drawn on them is dropped, as in docling). Numbered one-line
+  section titles (`4.1 Results`) keep their number; paragraphs after a
+  References or Bibliography heading become list items.
+- **Tables**: tables drawn with rules are rebuilt from the lines and
+  filled boxes on the page: full grids, booktabs-style tables (top,
+  middle and bottom rules only) and shaded rows. Columns come from the
+  vertical rules or, without them, from the gaps between the cell texts;
+  rows from the horizontal rules or the text lines. Cells spanning
+  columns that no rule separates are merged, the rows above the first
+  inner rule are the header, and right-to-left cell text is reordered.
+  Rules around pictures, and grids of very short labels, are not taken
+  as tables.
 - **JSON** carries `prov` (page and bottom-left bounding box) for every
   item and the page sizes.
 
 Not done: OCR of scanned pages (a document without a text layer converts
-with a warning and no text), table structure (table text comes out as
-paragraphs), form field values, annotations.
+with a warning and no text), tables drawn without any rules (their text
+comes out as paragraphs), row spans, form field values, annotations.
 
 ## Output formats
 
@@ -227,10 +238,12 @@ compatibility and another spec's choice conflicted, docling won:
 - `prov` is empty for non-paged formats, as in docling; PDF items carry
   the page and a bounding box.
 - PDF: docling uses layout and table-structure models; extract uses
-  geometry only. Tables are not reconstructed, heading detection relies
-  on font size and weight, and figure text is only removed for images
-  and small-text form XObjects (vector drawings keep their labels).
-  `test/docling_compare.py ... pdf` scores the difference (mean 84 of 100
+  geometry only. Only ruled tables are found (docling's model also finds
+  tables with no lines, and keeps right-to-left cell text in visual
+  order), heading detection relies on font size, weight and section
+  numbers, and figure text is only removed for images and small-text
+  form XObjects (vector drawings keep their labels).
+  `test/docling_compare.py ... pdf` scores the difference (mean 86 of 100
   on docling's own test PDFs).
 - docx: pictures are placeholders without image data. Equations are
   converted to LaTeX as docling does; in HTML they are written as

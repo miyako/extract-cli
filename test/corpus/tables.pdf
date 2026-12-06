@@ -1,0 +1,70 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> >>
+endobj
+4 0 obj
+<< /Length 1294 >>
+stream
+BT /F2 14 Tf 72 740 Td (Quarterly figures) Tj ET
+BT /F1 10 Tf 72 715 Td (The first table is a full grid with a spanning cell.) Tj ET
+72 700 m 372 700 l S
+72 680 m 372 680 l S
+72 660 m 372 660 l S
+72 640 m 372 640 l S
+72 640 m 72 700 l S
+172 640 m 172 700 l S
+272 680 m 272 700 l S 272 640 m 272 660 l S
+372 640 m 372 700 l S
+BT /F2 10 Tf 77 686 Td (Region) Tj ET
+BT /F2 10 Tf 177 686 Td (Q1) Tj ET
+BT /F2 10 Tf 277 686 Td (Q2) Tj ET
+BT /F1 10 Tf 77 666 Td (North) Tj ET
+BT /F1 10 Tf 177 666 Td (Closed for the season) Tj ET
+BT /F1 10 Tf 77 646 Td (South) Tj ET
+BT /F1 10 Tf 177 646 Td (12.5) Tj ET
+BT /F1 10 Tf 277 646 Td (14.0) Tj ET
+BT /F1 10 Tf 72 610 Td (The second table has only top, middle and bottom rules.) Tj ET
+72 595 m 372 595 l S
+72 577 m 372 577 l S
+72 535 m 372 535 l S
+BT /F2 10 Tf 77 582 Td (Item) Tj ET
+BT /F2 10 Tf 200 582 Td (Count) Tj ET
+BT /F2 10 Tf 300 582 Td (Price) Tj ET
+BT /F1 10 Tf 77 564 Td (Apples) Tj ET
+BT /F1 10 Tf 200 564 Td (3) Tj ET
+BT /F1 10 Tf 300 564 Td (1.20) Tj ET
+BT /F1 10 Tf 77 550 Td (Pears) Tj ET
+BT /F1 10 Tf 200 550 Td (7) Tj ET
+BT /F1 10 Tf 300 550 Td (0.95) Tj ET
+BT /F1 10 Tf 77 538 Td (Plums) Tj ET
+BT /F1 10 Tf 200 538 Td (11) Tj ET
+BT /F1 10 Tf 300 538 Td (2.10) Tj ET
+BT /F1 10 Tf 72 505 Td (Text after the tables stays a paragraph.) Tj ET
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+6 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+xref
+0 7
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000251 00000 n 
+0000001597 00000 n 
+0000001667 00000 n 
+trailer
+<< /Size 7 /Root 1 0 R >>
+startxref
+1742
+%%EOF

@@ -224,6 +224,7 @@ typedef struct {
     int      sp;             /* an explicit space preceded this run */
     int      form;           /* form XObject invocation (0 = page content) */
     int      seq;            /* order in the content stream */
+    int      table;          /* taken by a table (1 + its index on the page) */
 } pdf_run;
 
 typedef struct {
@@ -235,12 +236,40 @@ typedef struct {
     double  (*form)[4];      /* box of each form invocation, index = run.form */
     size_t   nform, capform;
     size_t   dropped;        /* glyphs outside the page or not horizontal */
+    double  (*rule)[4];      /* horizontal or vertical lines drawn (x0, y0, x1, y1), x0 <= x1, y0 <= y1 */
+    size_t   nrule, caprule;
 } pdf_runs;
 
 typedef struct {
     double llx, lly, urx, ury; /* crop box */
     int    rotate;             /* 0, 90, 180, 270 */
 } pdf_pagebox;
+
+/* --------------------------------------------------------- tables */
+
+typedef struct {
+    size_t    page;
+    double    x0, y0, x1, y1;  /* page space */
+    size_t    rows, cols, header_rows;
+    size_t   *off, *len;       /* rows*cols: cell text in the list's buffer */
+    ux_range *merges;
+    size_t    n_merges;
+} pdf_table;
+
+typedef struct {
+    pdf_table *v;
+    size_t     n, cap;
+    ux_buf     text;
+} pdf_tablelist;
+
+/* Text from off to the end in visual order: put a mostly right-to-left
+ * line in logical order (pdf.c). Returns 1 if it was converted. */
+int  pdf_bidi_line(ux_buf *text, size_t off);
+
+/* Find tables drawn with rules on one page: their cells take the runs
+ * inside them (run.table is set). Returns -1 when memory runs out. */
+int  pdf_find_tables(pdf_runs *R, size_t page, pdf_tablelist *out);
+void pdf_tables_free(pdf_tablelist *t);
 
 /* Interpret a page's content streams (and form XObjects) into runs:
  * one run per glyph or per space-free fragment. */
