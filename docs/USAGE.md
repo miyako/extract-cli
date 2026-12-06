@@ -179,7 +179,15 @@ paragraphs), form field values, annotations.
 - **html** — standalone semantic HTML5 (`article`, `h1`–`h6`, `p`,
   `ul`/`ol`, `table` with `thead`, `pre`, `figure`/`figcaption`;
   `strong`, `em`, `u`, `del`, `sub`, `sup`, `code` and `a` for runs, links
-  only for the schemes above), everything escaped, inline CSS only.
+  only for the schemes above), everything escaped, inline CSS only. The
+  content follows docling's HTML export: line breaks as `<br>` (not in
+  code), a list item's original marker as its `list-style-type` (so
+  `<ol start="42">` still counts from 42), `<th>` for column headers, row
+  headers and row sections, inline code items as `<code>`, code blocks
+  with `class="language-…"` for a known language, and no element for an
+  empty list or a picture without caption or meta. The page around it
+  (an `article` and a short stylesheet instead of docling's `div.page`
+  and stylesheet, `<p>` instead of `span.inline-group`) is extract's own.
 
 ## Decisions taken where the specs differ
 

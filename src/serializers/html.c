@@ -1,4 +1,5 @@
 /* html.c - semantic HTML5 writer; everything escaped, no external resources */
+#include <ctype.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -27,23 +28,38 @@ static void esc(ux_buf *o, const char *s, size_t n)
 
 static void write_node(ux_buf *o, const ux_tree *t, size_t id);
 
-static void put_run(ux_buf *o, ux_str txt, unsigned fmt, ux_str href)
+/* escaped text with line breaks as <br>, as docling writes text (not code) */
+static void esc_br(ux_buf *o, const char *s, size_t n)
 {
+    size_t i, a = 0;
+    for (i = 0; i < n; i++)
+        if (s[i] == '\n') {
+            esc(o, s + a, i - a);
+            ux_buf_puts(o, "<br>");
+            a = i + 1;
+        }
+    esc(o, s + a, n - a);
+}
+
+/* code: an inline code item, kept as it is (no <br>, edge spaces inside <code>) */
+static void put_run(ux_buf *o, ux_str txt, unsigned fmt, ux_str href, int code)
+{
+    void (*put)(ux_buf *, const char *, size_t) = code ? esc : esc_br;
     static const struct { unsigned f; const char *tag; } tags[] = {
         {UX_F_BOLD, "strong"}, {UX_F_ITALIC, "em"}, {UX_F_UNDERLINE, "u"}, {UX_F_STRIKE, "del"},
         {UX_F_SUB, "sub"}, {UX_F_SUP, "sup"}, {UX_F_CODE, "code"}};
     int link = href.n && ux_link_safe(&href), k;
     size_t lead = 0, trail = 0;
     if (!fmt && !link) {
-        esc(o, txt.p, txt.n);
+        put(o, txt.p, txt.n);
         return;
     }
     /* edge white space stays outside the tags */
-    while (lead < txt.n && (txt.p[lead] == ' ' || txt.p[lead] == '\n' || txt.p[lead] == '\t')) lead++;
-    while (trail < txt.n - lead && (txt.p[txt.n - 1 - trail] == ' ' || txt.p[txt.n - 1 - trail] == '\n' ||
+    while (!code && lead < txt.n && (txt.p[lead] == ' ' || txt.p[lead] == '\n' || txt.p[lead] == '\t')) lead++;
+    while (!code && trail < txt.n - lead && (txt.p[txt.n - 1 - trail] == ' ' || txt.p[txt.n - 1 - trail] == '\n' ||
                                     txt.p[txt.n - 1 - trail] == '\t'))
         trail++;
-    esc(o, txt.p, lead);
+    put(o, txt.p, lead);
     txt.p += lead;
     txt.n -= lead + trail;
     if (link) {
@@ -53,11 +69,11 @@ static void put_run(ux_buf *o, ux_str txt, unsigned fmt, ux_str href)
     }
     for (k = 6; k >= 0; k--)
         if (fmt & tags[k].f) ux_buf_printf(o, "<%s>", tags[k].tag);
-    esc(o, txt.p, txt.n);
+    put(o, txt.p, txt.n);
     for (k = 0; k < 7; k++)
         if (fmt & tags[k].f) ux_buf_printf(o, "</%s>", tags[k].tag);
     if (link) ux_buf_puts(o, "</a>");
-    esc(o, txt.p + txt.n, trail);
+    put(o, txt.p + txt.n, trail);
 }
 
 /* the text of an item: its runs when it has an inline group */
@@ -76,10 +92,14 @@ static void put_text(ux_buf *o, const ux_tree *t, const ux_node *nd)
                 ux_buf_puts(o, f.n ? "</code>" : "</span>");
                 continue;
             }
-            put_run(o, ux_node_text(r), ux_node_fmt(r), ux_node_href(r));
+            /* a code item among runs: <code>, as docling writes inline code */
+            {
+                int code = r->kind == N_TEXT && !r->span && r->b->kind == UX_CODE;
+                put_run(o, ux_node_text(r), ux_node_fmt(r) | (code ? UX_F_CODE : 0), ux_node_href(r), code);
+            }
         }
     } else {
-        put_run(o, nd->b->text, ux_node_fmt(nd), ux_node_href(nd));
+        put_run(o, nd->b->text, ux_node_fmt(nd), ux_node_href(nd), 0);
     }
 }
 
@@ -106,10 +126,13 @@ static void write_node(ux_buf *o, const ux_tree *t, size_t id)
         write_children(o, t, nd);
         return;
     }
-    if (nd->kind == N_GROUP) {
+    if (nd->kind == N_GROUP) { /* docling: nothing for a list with nothing in it */
+        size_t at = o->n, in;
         ux_buf_puts(o, nd->ordered ? "<ol>\n" : "<ul>\n");
+        in = o->n;
         write_children(o, t, nd);
-        ux_buf_puts(o, nd->ordered ? "</ol>\n" : "</ul>\n");
+        if (o->n == in) { o->n = at; if (o->p) o->p[at] = '\0'; }
+        else ux_buf_puts(o, nd->ordered ? "</ol>\n" : "</ul>\n");
         return;
     }
     if (nd->kind == N_TABLE) {
@@ -117,11 +140,10 @@ static void write_node(ux_buf *o, const ux_tree *t, size_t id)
         if (nd->cap_node) {
             const ux_node *cn = &t->nodes[nd->cap_node - 1];
             ux_buf_puts(o, "<caption>");
-            put_run(o, ux_node_text(cn), ux_node_fmt(cn), ux_node_href(cn));
+            put_run(o, ux_node_text(cn), ux_node_fmt(cn), ux_node_href(cn), 0);
             ux_buf_puts(o, "</caption>\n");
         }
         for (r = 0; r < b->rows; r++) {
-            const char *cell = r < b->header_rows ? "th" : "td";
             if (r == 0 && b->header_rows) ux_buf_puts(o, "<thead>\n");
             if (r == b->header_rows) ux_buf_puts(o, "<tbody>\n");
             ux_buf_puts(o, "<tr>");
@@ -129,13 +151,17 @@ static void write_node(ux_buf *o, const ux_tree *t, size_t id)
                 const ux_str *s = &b->cells[r * b->cols + c];
                 long g = ux_tree_cell_group(t, id, r, c);
                 size_t r0, c0, rs, cs;
+                const char *cell;
                 if (!ux_table_cell(t, id, r, c, &r0, &c0, &rs, &cs)) continue; /* covered by a merged cell */
+                /* docling: <th> for column headers, row headers and row sections */
+                if (b->cell_flags) cell = b->cell_flags[r * b->cols + c] ? "th" : "td";
+                else cell = r < b->header_rows || c < b->header_cols ? "th" : "td";
                 ux_buf_printf(o, "<%s", cell);
                 if (rs > 1) ux_buf_printf(o, " rowspan=\"%zu\"", rs);
                 if (cs > 1) ux_buf_printf(o, " colspan=\"%zu\"", cs);
                 ux_buf_putc(o, '>');
                 if (g >= 0) write_node(o, t, (size_t)g); /* a rich cell: its items */
-                else esc(o, s->p, s->n);
+                else esc_br(o, s->p, s->n);
                 ux_buf_printf(o, "</%s>", cell);
             }
             ux_buf_puts(o, "</tr>\n");
@@ -147,10 +173,11 @@ static void write_node(ux_buf *o, const ux_tree *t, size_t id)
     }
     if (nd->kind == N_PICTURE) {
         const ux_node *cn = ux_node_caption(t, nd);
+        size_t fig = o->n;
         ux_buf_puts(o, "<figure>");
         if (cn && ux_node_text(cn).n) {
             ux_buf_puts(o, "<figcaption>");
-            put_run(o, ux_node_text(cn), cn->b == b ? ux_node_fmt(nd) : ux_node_fmt(cn), cn->b == b ? ux_node_href(nd) : ux_node_href(cn));
+            put_run(o, ux_node_text(cn), cn->b == b ? ux_node_fmt(nd) : ux_node_fmt(cn), cn->b == b ? ux_node_href(nd) : ux_node_href(cn), 0);
             ux_buf_puts(o, "</figcaption>");
         }
         if (b->desc.n || b->cls || (b->rows && b->cols && b->cells)) { /* docling's meta */
@@ -187,7 +214,8 @@ static void write_node(ux_buf *o, const ux_tree *t, size_t id)
             }
             ux_buf_puts(o, "</details>");
         }
-        ux_buf_puts(o, "</figure>\n");
+        if (o->n == fig + 8) { o->n = fig; if (o->p) o->p[fig] = '\0'; } /* docling: nothing for a picture without caption or meta */
+        else ux_buf_puts(o, "</figure>\n");
         return;
     }
     switch (b->kind) {
@@ -199,7 +227,19 @@ static void write_node(ux_buf *o, const ux_tree *t, size_t id)
         break;
     }
     case UX_LIST_ITEM:
-        ux_buf_puts(o, "<li>");
+        if (b->marker.n) { /* docling: the original marker as the list style */
+            size_t k;
+            ux_buf_puts(o, "<li style=\"list-style-type: '");
+            for (k = 0; k < b->marker.n; k++) {
+                char ch = b->marker.p[k];
+                if (ch == '\\' || ch == '\'') { ux_buf_putc(o, '\\'); ux_buf_putc(o, ch); }
+                else if (ch == '\n') ux_buf_puts(o, "\\A ");
+                else if (ch != '\r') esc(o, &ch, 1);
+            }
+            ux_buf_puts(o, " ';\">");
+        } else {
+            ux_buf_puts(o, "<li>");
+        }
         put_text(o, t, nd);
         if (nd->n_children > (size_t)nd->has_content_group) {
             ux_buf_putc(o, '\n');
@@ -208,7 +248,19 @@ static void write_node(ux_buf *o, const ux_tree *t, size_t id)
         ux_buf_puts(o, "</li>\n");
         return;
     case UX_CODE:
-        ux_buf_puts(o, "<pre><code>");
+    { /* docling: class="language-x" for a known language */
+        const char *lang = ux_code_language(b->lang.p, b->lang.n);
+        ux_buf_puts(o, "<pre><code");
+        if (lang && *lang) {
+            ux_buf_puts(o, " class=\"language-");
+            for (; *lang; lang++) {
+                char ch = (char)tolower((unsigned char)*lang);
+                esc(o, &ch, 1);
+            }
+            ux_buf_putc(o, '"');
+        }
+        ux_buf_putc(o, '>');
+    }
         esc(o, b->text.p, b->text.n);
         ux_buf_puts(o, "</code></pre>\n");
         break;
