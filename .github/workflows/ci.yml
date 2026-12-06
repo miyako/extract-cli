@@ -1,0 +1,76 @@
+name: ci
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-14, windows-2022]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: configure
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            cmake -S . -B build -DEXTRACT_STATIC=ON
+          else
+            cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DEXTRACT_WERROR=ON
+          fi
+      - name: build
+        run: cmake --build build --config Release --parallel
+      - name: test
+        working-directory: build
+        run: ctest -C Release --output-on-failure
+      - uses: actions/upload-artifact@v4
+        with:
+          name: extract-${{ matrix.os }}
+          path: |
+            build/extract
+            build/Release/extract.exe
+
+  static-linux:
+    runs-on: ubuntu-latest
+    container: alpine:3.20
+    steps:
+      - uses: actions/checkout@v4
+      - run: apk add --no-cache build-base cmake
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DEXTRACT_STATIC=ON -DEXTRACT_WERROR=ON
+      - run: cmake --build build --parallel
+      - run: cd build && ctest --output-on-failure
+      - name: verify static
+        run: file build/extract | grep -q 'static' && ! ldd build/extract 2>/dev/null | grep -q '=>'
+
+  sanitize:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug -DEXTRACT_SANITIZE=ON -DEXTRACT_WERROR=ON
+      - run: cmake --build build --parallel
+      - run: cd build && ctest --output-on-failure
+      - name: fuzz (standalone driver, ASan + UBSan)
+        run: |
+          gcc -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -Iinclude \
+            test/fuzz/fuzz_parse.c test/fuzz/standalone.c \
+            src/util/*.c src/core/*.c src/parsers/*.c src/serializers/*.c -o fuzz
+          mkdir seeds
+          for f in test/corpus/*; do for k in 0 1 2 3 4; do
+            { printf "\\$(printf %o $k)"; cat "$f"; } > "seeds/${k}_$(basename "$f")"; done; done
+          pids=""
+          for s in 1 2 3 4; do FUZZ_SEED=$s ./fuzz 100000 seeds/* & pids="$pids $!"; done
+          for p in $pids; do wait "$p"; done
+
+  conformance:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install docling-core
+      - run: make
+      - run: python test/conformance.py build/extract

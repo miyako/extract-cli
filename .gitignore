@@ -1,0 +1,11 @@
+/build/
+/build-*/
+/out/
+CMakeUserPresets.json
+*.o
+*.a
+*.obj
+*.exe
+crash-*
+leak-*
+timeout-*

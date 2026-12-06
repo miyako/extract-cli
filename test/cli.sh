@@ -1,0 +1,111 @@
+#!/bin/sh
+# Command-line behaviour: exit codes, output layout, filters, reports.
+# usage: sh test/cli.sh path/to/extract
+set -u
+EXE=$1
+DIR=$(cd "$(dirname "$0")" && pwd)
+C=$DIR/corpus
+T=${TMPDIR:-/tmp}/extract-cli.$$
+mkdir -p "$T"
+trap 'rm -rf "$T"' EXIT
+fail=0
+pass=0
+
+ok() { pass=$((pass + 1)); }
+bad() { echo "FAIL: $1"; fail=$((fail + 1)); }
+expect_rc() { # expected_rc description command...
+  want=$1; what=$2; shift 2
+  "$@" >"$T/out" 2>"$T/err"
+  rc=$?
+  if [ "$rc" -eq "$want" ]; then ok; else bad "$what: exit $rc, want $want"; cat "$T/err"; fi
+}
+
+expect_rc 0 "help" "$EXE" --help
+expect_rc 0 "version" "$EXE" --version
+grep -q '^extract ' "$T/out" && ok || bad "version text"
+expect_rc 0 "formats" "$EXE" formats
+grep -q '^  md ' "$T/out" && ok || bad "formats lists md"
+expect_rc 2 "no sources" "$EXE"
+expect_rc 2 "unknown option" "$EXE" --bogus "$C/crlf.txt"
+expect_rc 2 "unknown --to" "$EXE" --to nope "$C/crlf.txt"
+expect_rc 2 "planned --to" "$EXE" --to chunks "$C/crlf.txt"
+grep -q 'not implemented yet' "$T/err" && ok || bad "planned --to message"
+expect_rc 2 "several formats need --output" "$EXE" --to md --to json "$C/crlf.txt"
+expect_rc 2 "--output-file with two sources" "$EXE" --output-file "$T/x" "$C/crlf.txt" "$C/cp1252.txt"
+expect_rc 1 "missing file" "$EXE" "$T/does-not-exist.txt"
+grep -q 'E_IO' "$T/err" && ok || bad "missing file reports E_IO"
+
+# stdin
+printf '# From stdin\n' | "$EXE" --from md - >"$T/out" 2>&1 || bad "stdin rc"
+printf '# From stdin\n' | "$EXE" - >"$T/out" 2>&1 && grep -q '^# From stdin$' "$T/out" && ok || bad "stdin as text"
+
+# --opt=value form and docling flags that are ignored
+expect_rc 0 "equals form + ignored flags" "$EXE" --to=text --ocr --table-mode accurate "$C/crlf.txt"
+grep -q '^Line one$' "$T/out" && ok || bad "text output"
+
+# output directory layout and collisions
+mkdir -p "$T/a" "$T/b"
+cp "$C/crlf.txt" "$T/a/same.txt"
+cp "$C/cp1252.txt" "$T/b/same.txt"
+expect_rc 0 "output dir" "$EXE" --to md --to json -o "$T/o" "$T/a/same.txt" "$T/b/same.txt"
+for f in same.md same.json same-1.md same-1.json; do
+  [ -f "$T/o/$f" ] && ok || bad "missing $f"
+done
+
+# directory walking, --from filter, recursion
+mkdir -p "$T/tree/sub"
+cp "$C/structure.html" "$T/tree/page.html"
+cp "$C/lists.md" "$T/tree/sub/notes.md"
+cp "$C/crlf.txt" "$T/tree/.hidden.txt"
+expect_rc 0 "dir non-recursive" "$EXE" -o "$T/d1" "$T/tree"
+[ -f "$T/d1/page.md" ] && [ ! -f "$T/d1/notes.md" ] && [ ! -f "$T/d1/.hidden.md" ] && ok || bad "non-recursive walk"
+expect_rc 0 "dir recursive" "$EXE" -r -o "$T/d2" "$T/tree"
+[ -f "$T/d2/page.md" ] && [ -f "$T/d2/notes.md" ] && ok || bad "recursive walk"
+expect_rc 0 "--from filter" "$EXE" -r --from md -o "$T/d3" "$T/tree"
+[ ! -f "$T/d3/page.md" ] && [ -f "$T/d3/notes.md" ] && ok || bad "--from filter"
+
+# content detection beats the extension: HTML saved as .doc
+cp "$C/structure.html" "$T/report.doc"
+expect_rc 0 "mislabeled html" "$EXE" "$T/report.doc"
+grep -q '^# Main &amp; title$' "$T/out" && ok || bad "mislabeled html content"
+
+# unsupported formats fail with E_FMT and a JSON report line
+printf '%%PDF-1.4\n%%%%EOF\n' > "$T/x.pdf"
+expect_rc 1 "pdf not in build" "$EXE" --report json "$T/x.pdf"
+grep -q '"code":"E_FMT"' "$T/err" && ok || bad "json report E_FMT"
+printf '\177ELF\002\001\001\000\000\000\000\000' > "$T/bin"
+expect_rc 1 "binary input" "$EXE" "$T/bin"
+expect_rc 0 "--fail-on never" "$EXE" --fail-on never "$T/bin"
+
+# --max-bytes cap
+expect_rc 1 "--max-bytes" "$EXE" --max-bytes 4 "$C/crlf.txt"
+grep -q 'E_CAP' "$T/err" && ok || bad "max-bytes reports E_CAP"
+
+# --abort-on-error stops before later sources
+expect_rc 1 "abort on error" "$EXE" --abort-on-error -o "$T/ab" "$T/bin" "$C/crlf.txt"
+[ ! -f "$T/ab/crlf.md" ] && ok || bad "abort-on-error continued"
+
+# charset override
+expect_rc 0 "--charset" "$EXE" --charset iso-8859-1 --to text "$C/cp1252.txt"
+expect_rc 2 "bad --charset" "$EXE" --charset klingon "$C/cp1252.txt"
+
+# inspect
+expect_rc 0 "inspect" "$EXE" inspect "$C/utf16le-bom.txt"
+grep -q '"charset": "utf-16le"' "$T/out" && ok || bad "inspect charset"
+
+# pathological nesting must not crash (regression: >16 nested HTML lists)
+i=0; : > "$T/deep.html"
+while [ $i -lt 200 ]; do printf '<ul><li>x' >> "$T/deep.html"; i=$((i + 1)); done
+expect_rc 0 "deeply nested html lists" "$EXE" "$T/deep.html"
+i=0; : > "$T/deep.md"
+while [ $i -lt 200 ]; do printf '%*s- x\n' $((i * 2)) '' >> "$T/deep.md"; i=$((i + 1)); done
+expect_rc 0 "deeply nested md lists" "$EXE" --to json "$T/deep.md"
+
+# empty input is fine
+expect_rc 0 "empty input" "$EXE" "$C/empty.txt"
+
+if [ "$fail" -ne 0 ]; then
+  echo "cli: $fail failure(s), $pass passed"
+  exit 1
+fi
+echo "cli: $pass checks passed"

@@ -1,0 +1,291 @@
+/* Unit tests: no framework, one binary, non-zero exit on failure. */
+#include <stdio.h>
+#include <string.h>
+
+#include "extract/extract.h"
+
+static int failures = 0, checks = 0;
+
+#define CHECK(cond)                                                     \
+    do {                                                                \
+        checks++;                                                       \
+        if (!(cond)) {                                                  \
+            failures++;                                                 \
+            fprintf(stderr, "%s:%d: CHECK failed: %s\n", __FILE__, __LINE__, #cond); \
+        }                                                               \
+    } while (0)
+
+#define CHECK_STR(buf, lit) CHECK((buf).n == sizeof(lit) - 1 && memcmp((buf).p, lit, sizeof(lit) - 1) == 0)
+
+static void test_utf8(void)
+{
+    uint32_t cp;
+    CHECK(ux_utf8_next((const uint8_t *)"\xF0\x9F\x98\x80", 4, &cp) == 4 && cp == 0x1F600);
+    CHECK(ux_utf8_next((const uint8_t *)"\xC0\xAF", 2, &cp) == 1 && cp == UX_REPLACEMENT); /* overlong */
+    CHECK(ux_utf8_next((const uint8_t *)"\xED\xA0\xBD", 3, &cp) == 1 && cp == UX_REPLACEMENT); /* CESU-8 */
+    CHECK(ux_utf8_next((const uint8_t *)"\xE3\x81", 2, &cp) == 1 && cp == UX_REPLACEMENT); /* truncated */
+    CHECK(ux_utf8_valid((const uint8_t *)"caf\xC3\xA9", 5));
+    CHECK(!ux_utf8_valid((const uint8_t *)"caf\xE9", 4));
+    CHECK(!ux_utf8_valid((const uint8_t *)"\xED\xA0\xBD\xED\xB8\x80", 6));
+    {
+        ux_buf b;
+        ux_buf_init(&b);
+        ux_utf8_sanitize(&b, (const uint8_t *)"a\xFF" "b\0c", 5);
+        CHECK_STR(b, "a\xEF\xBF\xBD" "bc");
+        ux_buf_free(&b);
+    }
+}
+
+static void test_utf16(void)
+{
+    ux_buf b;
+    /* U+1F600 as a surrogate pair must become 4-byte UTF-8 (the plugin's
+     * CESU-8 bug produced ED A0 BD ED B8 80). */
+    static const uint8_t le[] = {0x3D, 0xD8, 0x00, 0xDE, 'A', 0};
+    static const uint8_t be[] = {0xD8, 0x3D, 0xDE, 0x00};
+    static const uint8_t lone[] = {0x3D, 0xD8, 'A', 0};
+    ux_buf_init(&b);
+    ux_utf16_to_utf8(&b, le, sizeof le, 0);
+    CHECK_STR(b, "\xF0\x9F\x98\x80" "A");
+    ux_buf_reset(&b);
+    ux_utf16_to_utf8(&b, be, sizeof be, 1);
+    CHECK_STR(b, "\xF0\x9F\x98\x80");
+    ux_buf_reset(&b);
+    ux_utf16_to_utf8(&b, lone, sizeof lone, 0);
+    CHECK_STR(b, "\xEF\xBF\xBD" "A");
+    ux_buf_free(&b);
+}
+
+static void test_charsets(void)
+{
+    ux_buf b;
+    ux_charset used;
+    size_t bom;
+    ux_buf_init(&b);
+    ux_decode_text(&b, (const uint8_t *)"\x93hi\x94 \x80", 6, UX_CS_UNKNOWN, &used);
+    CHECK(used == UX_CS_CP1252);
+    CHECK_STR(b, "\xE2\x80\x9Chi\xE2\x80\x9D \xE2\x82\xAC");
+    ux_buf_reset(&b);
+    ux_decode_text(&b, (const uint8_t *)"\x93", 1, UX_CS_LATIN1, &used);
+    CHECK_STR(b, "\xC2\x93");
+    ux_buf_reset(&b);
+    ux_decode_text(&b, (const uint8_t *)"\xEF\xBB\xBFok", 5, UX_CS_CP1252, &used);
+    CHECK(used == UX_CS_UTF8); /* BOM wins over the hint */
+    CHECK_STR(b, "ok");
+    ux_buf_reset(&b);
+    ux_decode_text(&b, (const uint8_t *)"h\0i\0", 4, UX_CS_UNKNOWN, &used);
+    CHECK(used == UX_CS_UTF16LE);
+    CHECK_STR(b, "hi");
+    ux_buf_free(&b);
+    CHECK(ux_charset_from_name("UTF-8", 5) == UX_CS_UTF8);
+    CHECK(ux_charset_from_name("\"Windows-1252\"", 14) == UX_CS_CP1252);
+    CHECK(ux_charset_from_name("iso_8859-1", 10) == UX_CS_LATIN1);
+    CHECK(ux_charset_from_name("shift_jis", 9) == UX_CS_UNKNOWN);
+    CHECK(ux_sniff_bom((const uint8_t *)"\xFF\xFE\0\0", 4, &bom) == UX_CS_UTF32LE && bom == 4);
+}
+
+static void test_json(void)
+{
+    ux_buf b;
+    ux_jw w;
+    ux_buf_init(&b);
+    ux_json_escape(&b, "a\"b\\c\n\x01\xFF", 8);
+    CHECK_STR(b, "\"a\\\"b\\\\c\\n\\u0001\xEF\xBF\xBD\"");
+    ux_buf_reset(&b);
+    ux_jw_init(&w, &b, 0);
+    ux_jw_obj(&w);
+    ux_jw_key(&w, "a");
+    ux_jw_arr(&w);
+    ux_jw_int(&w, -1);
+    ux_jw_null(&w);
+    ux_jw_bool(&w, 1);
+    ux_jw_arr_end(&w);
+    ux_jw_key(&w, "r");
+    ux_jw_ref(&w, "#/body");
+    ux_jw_key(&w, "e");
+    ux_jw_arr(&w);
+    ux_jw_arr_end(&w);
+    ux_jw_obj_end(&w);
+    CHECK_STR(b, "{\"a\":[-1,null,true],\"r\":{\"$ref\":\"#/body\"},\"e\":[]}");
+    ux_buf_reset(&b);
+    ux_jw_init(&w, &b, 2);
+    ux_jw_obj(&w);
+    ux_jw_key(&w, "k");
+    ux_jw_arr(&w);
+    ux_jw_arr_end(&w);
+    ux_jw_obj_end(&w);
+    CHECK_STR(b, "{\n  \"k\": []\n}");
+    ux_buf_free(&b);
+}
+
+static void test_sha256(void)
+{
+    uint8_t d[32];
+    static const uint8_t abc[32] = {0xba, 0x78, 0x16, 0xbf, 0x8f, 0x01, 0xcf, 0xea, 0x41, 0x41, 0x40,
+                                    0xde, 0x5d, 0xae, 0x22, 0x23, 0xb0, 0x03, 0x61, 0xa3, 0x96, 0x17,
+                                    0x7a, 0x9c, 0xb4, 0x10, 0xff, 0x61, 0xf2, 0x00, 0x15, 0xad};
+    char big[1000];
+    ux_sha256((const uint8_t *)"abc", 3, d);
+    CHECK(memcmp(d, abc, 32) == 0);
+    CHECK(ux_binary_hash((const uint8_t *)"abc", 3) == 0xb410ff61f20015adULL);
+    /* 56-byte message exercises the two-block padding path */
+    ux_sha256((const uint8_t *)"abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq", 56, d);
+    CHECK(d[0] == 0x24 && d[1] == 0x8d && d[31] == 0xc1);
+    memset(big, 'a', sizeof big);
+    ux_sha256((const uint8_t *)big, sizeof big, d);
+    CHECK(d[0] == 0x41 && d[1] == 0xed && d[31] == 0xa3);
+}
+
+static void test_arena(void)
+{
+    ux_arena a;
+    char *s;
+    void *p, *q;
+    ux_arena_init(&a, 0);
+    s = ux_arena_strndup(&a, "hello", 5);
+    CHECK(s && strcmp(s, "hello") == 0);
+    p = ux_arena_alloc(&a, 200000); /* larger than a chunk */
+    CHECK(p != NULL && ((uintptr_t)p % 16) == 0);
+    q = ux_arena_realloc(&a, s, 6, 12);
+    CHECK(q && strcmp((char *)q, "hello") == 0);
+    ux_arena_free(&a);
+    ux_arena_init(&a, 1024);
+    CHECK(ux_arena_alloc(&a, 512) != NULL);
+    CHECK(ux_arena_alloc(&a, 1024) == NULL); /* over the cap */
+    ux_arena_free(&a);
+}
+
+static const char *detect(const char *data, size_t n, const char *ext)
+{
+    const ux_format *f = ux_detect((const uint8_t *)data, n, ext);
+    return f ? f->name : "(null)";
+}
+
+static void test_detect(void)
+{
+    CHECK(!strcmp(detect("%PDF-1.7\n", 9, "txt"), "pdf"));
+    CHECK(!strcmp(detect("<!DOCTYPE html><p>x", 19, "doc"), "html")); /* .doc that is HTML */
+    CHECK(!strcmp(detect("{\\rtf1\\ansi x}", 14, "doc"), "rtf"));     /* .doc that is RTF */
+    CHECK(!strcmp(detect("\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1", 8, "xls"), "cfb"));
+    CHECK(!strcmp(detect("PK\x03\x04....[Content_Types].xml....word/document.xml", 50, NULL), "docx"));
+    CHECK(!strcmp(detect("# Title\n", 8, "md"), "md"));
+    CHECK(!strcmp(detect("# Title\n", 8, NULL), "txt"));
+    CHECK(!strcmp(detect("a,b\n1,2\n", 8, "CSV"), "csv"));
+    CHECK(!strcmp(detect("From: a@b\nTo: c@d\nSubject: x\n\nbody", 34, "txt"), "email"));
+    CHECK(!strcmp(detect("\x7f" "ELF\x02\x01\x01\0\0\0\0\0\0\0\0\0", 16, NULL), "(null)"));
+}
+
+static ux_block *nth(ux_doc *d, size_t i)
+{
+    ux_block *b = d->head;
+    while (b && i--) b = b->next;
+    return b;
+}
+
+static int parse(const char *fmt, const char *src, ux_doc *d)
+{
+    ux_parse_opts o;
+    ux_err e;
+    ux_parse_opts_default(&o);
+    ux_doc_init(d, 0);
+    return ux_parse((const uint8_t *)src, strlen(src), NULL, ux_format_by_name(fmt), &o, d, &e);
+}
+
+static void test_md(void)
+{
+    ux_doc d;
+    ux_block *b;
+    CHECK(parse("md", "# H1\n\ntext *em* `c|d`\n\n- a\n  - b\n\n```js\nx\n```\n", &d) == 0);
+    CHECK(d.n_blocks == 5);
+    b = nth(&d, 0);
+    CHECK(b && b->kind == UX_HEADING && b->level == 1 && !strcmp(b->text.p, "H1"));
+    b = nth(&d, 1);
+    CHECK(b && b->kind == UX_PARAGRAPH && !strcmp(b->text.p, "text em c|d"));
+    b = nth(&d, 3);
+    CHECK(b && b->kind == UX_LIST_ITEM && b->level == 1 && !strcmp(b->text.p, "b"));
+    b = nth(&d, 4);
+    CHECK(b && b->kind == UX_CODE && !strcmp(b->text.p, "x") && !strcmp(b->lang.p, "js"));
+    ux_doc_free(&d);
+
+    CHECK(parse("md", "| a | b |\n|---|:-:|\n| 1 | x \\| y |\n", &d) == 0);
+    b = d.head;
+    CHECK(b && b->kind == UX_TABLE && b->rows == 2 && b->cols == 2 && b->header_rows == 1);
+    CHECK(b && !strcmp(b->cells[3].p, "x | y"));
+    ux_doc_free(&d);
+}
+
+static void test_html(void)
+{
+    ux_doc d;
+    ux_block *b;
+    CHECK(parse("html", "<h2>T&amp;C</h2><script>x<y</script><p>a<br>b</p>"
+                        "<table><tr><th>h</th></tr><tr><td colspan=2>w</td></tr></table>", &d) == 0);
+    b = nth(&d, 0);
+    CHECK(b && b->kind == UX_HEADING && b->level == 2 && !strcmp(b->text.p, "T&C"));
+    b = nth(&d, 1);
+    CHECK(b && b->kind == UX_PARAGRAPH && !strcmp(b->text.p, "a b"));
+    b = nth(&d, 2);
+    CHECK(b && b->kind == UX_TABLE && b->rows == 2 && b->cols == 2 && b->header_rows == 1);
+    CHECK(b && !strcmp(b->cells[2].p, "w") && !strcmp(b->cells[3].p, "w"));
+    ux_doc_free(&d);
+}
+
+static void test_csv_txt(void)
+{
+    ux_doc d;
+    ux_block *b;
+    CHECK(parse("csv", "a,b\n\"x,\"\"y\"\"\",2\n", &d) == 0);
+    b = d.head;
+    CHECK(b && b->kind == UX_TABLE && b->rows == 2 && b->cols == 2);
+    CHECK(b && !strcmp(b->cells[2].p, "x,\"y\""));
+    ux_doc_free(&d);
+    CHECK(parse("txt", "  \n\none\ntwo  \n \n\nthree", &d) == 0);
+    CHECK(d.n_blocks == 2);
+    CHECK(d.head && !strcmp(d.head->text.p, "one\ntwo") && d.head->prov.char_start == 4);
+    ux_doc_free(&d);
+    CHECK(parse("txt", "   ", &d) == 0 && d.n_blocks == 0); /* whitespace only */
+    ux_doc_free(&d);
+}
+
+static void test_serializers(void)
+{
+    ux_doc d;
+    ux_buf out;
+    ux_ser_opts so;
+    memset(&so, 0, sizeof so);
+    so.name = "t";
+    so.json_indent = 0;
+    ux_buf_init(&out);
+    CHECK(parse("md", "# T\n\n## S_1\n\n1. a\n2. b\n", &d) == 0);
+    CHECK(ux_ser_md(&d, &so, &out) == 0);
+    CHECK_STR(out, "# T\n\n## S\\_1\n\n1. a\n2. b\n");
+    ux_buf_reset(&out);
+    CHECK(ux_ser_json(&d, &so, &out) == 0);
+    CHECK(strstr(out.p, "\"label\":\"section_header\"") != NULL);
+    CHECK(strstr(out.p, "\"level\":1") != NULL);
+    CHECK(strstr(out.p, "\"marker\":\"2.\"") != NULL);
+    CHECK(strstr(out.p, "\"parent\":{\"$ref\":\"#/groups/0\"}") != NULL);
+    ux_buf_free(&out);
+    ux_doc_free(&d);
+}
+
+int main(void)
+{
+    test_utf8();
+    test_utf16();
+    test_charsets();
+    test_json();
+    test_sha256();
+    test_arena();
+    test_detect();
+    test_md();
+    test_html();
+    test_csv_txt();
+    test_serializers();
+    if (failures) {
+        fprintf(stderr, "%d of %d checks failed\n", failures, checks);
+        return 1;
+    }
+    printf("all %d checks passed\n", checks);
+    return 0;
+}

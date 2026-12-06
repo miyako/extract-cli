@@ -1,0 +1,31 @@
+{
+  "schema_name": "DoclingDocument",
+  "version": "1.12.0",
+  "name": "empty",
+  "origin": {
+    "mimetype": "text/plain",
+    "binary_hash": 11859553537011923029,
+    "filename": "empty.txt"
+  },
+  "furniture": {
+    "self_ref": "#/furniture",
+    "children": [],
+    "content_layer": "furniture",
+    "name": "_root_",
+    "label": "unspecified"
+  },
+  "body": {
+    "self_ref": "#/body",
+    "children": [],
+    "content_layer": "body",
+    "name": "_root_",
+    "label": "unspecified"
+  },
+  "groups": [],
+  "texts": [],
+  "pictures": [],
+  "tables": [],
+  "key_value_items": [],
+  "form_items": [],
+  "pages": {}
+}
