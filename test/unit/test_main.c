@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "extract/extract.h"
+#include "extract/codepage.h"
 #include "extract/crypto.h"
 #include "extract/xml.h"
 #include "extract/zip.h"
@@ -169,7 +170,7 @@ static void test_detect(void)
     CHECK(!strcmp(detect("%PDF-1.7\n", 9, "txt"), "pdf"));
     CHECK(!strcmp(detect("<!DOCTYPE html><p>x", 19, "doc"), "html")); /* .doc that is HTML */
     CHECK(!strcmp(detect("{\\rtf1\\ansi x}", 14, "doc"), "rtf"));     /* .doc that is RTF */
-    CHECK(!strcmp(detect("\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1", 8, "xls"), "cfb"));
+    CHECK(!strcmp(detect("\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1", 8, "xls"), "xls"));
     CHECK(!strcmp(detect("# Title\n", 8, "md"), "md"));
     CHECK(!strcmp(detect("# Title\n", 8, NULL), "txt"));
     CHECK(!strcmp(detect("a,b\n1,2\n", 8, "CSV"), "csv"));
@@ -463,6 +464,43 @@ static void test_serializers(void)
     ux_doc_free(&d);
 }
 
+static int cp_is(int cp, const char *in, size_t n, const char *want)
+{
+    ux_buf b;
+    int r;
+    ux_buf_init(&b);
+    ux_cp_decode(&b, (const uint8_t *)in, n, cp);
+    r = b.n == strlen(want) && memcmp(b.p, want, b.n) == 0;
+    if (!r) fprintf(stderr, "  cp %d: got '%.*s'\n", cp, (int)b.n, b.p ? b.p : "");
+    ux_buf_free(&b);
+    return r;
+}
+
+static void test_codepage(void)
+{
+    CHECK(cp_is(932, "\x93\xfa\x96\x7b\xb1", 5, "日本ｱ"));
+    CHECK(cp_is(51932, "\xc6\xfc\xcb\xdc\x8e\xb1", 6, "日本ｱ"));
+    CHECK(cp_is(50220, "a\x1b$BF|K\\\x1b(Bb", 12, "a日本b"));
+    CHECK(cp_is(936, "\xd6\xd0\xce\xc4", 4, "中文"));
+    CHECK(cp_is(950, "\xa4\xa4\xa4\xe5", 4, "中文"));
+    CHECK(cp_is(949, "\xc7\xd1\xb1\xb9", 4, "한국"));
+    CHECK(cp_is(1251, "\xcf\xf0\xe8", 3, "При"));
+    CHECK(cp_is(1252, "\x80\x93x\x94", 4, "€“x”"));
+    CHECK(cp_is(20866, "\xf0\xd2\xc9", 3, "При"));
+    CHECK(cp_is(932, "\x93", 1, "\xef\xbf\xbd"));     /* truncated lead byte */
+    CHECK(cp_is(932, "\x93\x0a", 2, "\xef\xbf\xbd\n")); /* invalid trail keeps the newline */
+    CHECK(cp_is(65001, "ok\xff", 3, "ok\xef\xbf\xbd"));
+    CHECK(ux_cp_from_name("Shift_JIS", 9) == 932);
+    CHECK(ux_cp_from_name("\"windows-1250\"", 14) == 1250);
+    CHECK(ux_cp_from_name("ISO-8859-15", 11) == 28605);
+    CHECK(ux_cp_from_name("iso-2022-jp", 11) == 50220);
+    CHECK(ux_cp_from_name("ks_c_5601-1987", 14) == 949);
+    CHECK(ux_cp_from_name("x-unknown", 9) == 0);
+    CHECK(ux_cp_from_charset(128) == 932 && ux_cp_from_charset(204) == 1251);
+    CHECK(ux_cp_from_lcid(0x0411) == 932 && ux_cp_from_lcid(0x0404) == 950 && ux_cp_from_lcid(0x0409) == 1252);
+    CHECK(ux_cp_is_lead(932, 0x82) && !ux_cp_is_lead(932, 0xB1));
+}
+
 int main(void)
 {
     test_utf8();
@@ -475,6 +513,7 @@ int main(void)
     test_zip_inflate();
     test_xml();
     test_crypto();
+    test_codepage();
     test_pdf();
     test_md();
     test_html();

@@ -17,6 +17,7 @@
 #include <string.h>
 
 #include "common.h"
+#include "office.h"
 #include "extract/xml.h"
 #include "extract/zip.h"
 
@@ -816,7 +817,6 @@ static int fmt_kind_code(const char *code)
     return (date ? 1 : 0) | (time ? 2 : 0);
 }
 
-int ux_xlsx_fmt_kind(int id, const char *code); /* also used by the BIFF reader */
 int ux_xlsx_fmt_kind(int id, const char *code)
 {
     if (code) return fmt_kind_code(code);
@@ -838,7 +838,6 @@ static int xl_fmt_kind(const xl_ctx *c, long xf)
 }
 
 /* Excel serial date to text. kind: 1 date, 2 time, 3 both. */
-void ux_excel_date(char *out, size_t cap, double serial, int kind, int date1904);
 void ux_excel_date(char *out, size_t cap, double serial, int kind, int date1904)
 {
     long days;
@@ -873,7 +872,6 @@ void ux_excel_date(char *out, size_t cap, double serial, int kind, int date1904)
 }
 
 /* Shortest round-trip-ish rendering: 15 significant digits like Excel. */
-void ux_format_number(char *out, size_t cap, double v);
 void ux_format_number(char *out, size_t cap, double v)
 {
     if (v == floor(v) && fabs(v) < 1e15) snprintf(out, cap, "%.0f", v);
@@ -905,7 +903,6 @@ typedef struct {
     size_t r0, c0, r1, c1;
 } xl_box;
 
-int ux_emit_regions(ux_doc *d, const ux_str *cells, size_t rows, size_t cols, size_t stride);
 int ux_emit_regions(ux_doc *d, const ux_str *cells, size_t rows, size_t cols, size_t stride)
 {
     unsigned char *seen;

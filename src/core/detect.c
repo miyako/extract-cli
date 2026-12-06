@@ -3,6 +3,7 @@
 #include <string.h>
 
 #include "extract/parser.h"
+#include "extract/cfb.h"
 #include "extract/zip.h"
 
 static int has_prefix(const uint8_t *d, size_t n, const char *p, size_t pn)
@@ -64,6 +65,29 @@ static const ux_format *zip_kind(const uint8_t *d, size_t n, const char *ext)
         if (f) return f;
     }
     return ux_format_by_name("zip");
+}
+
+/* Compound files: the streams at the root tell the application apart. */
+static const ux_format *cfb_kind(const uint8_t *d, size_t n, const char *ext)
+{
+    ux_cfb c;
+    const ux_format *f = NULL;
+    if (ux_cfb_open(&c, d, n, NULL) == 0) {
+        if (ux_cfb_find(&c, 0, "WordDocument") != UX_CFB_NONE) f = ux_format_by_name("doc");
+        else if (ux_cfb_find(&c, 0, "Workbook") != UX_CFB_NONE || ux_cfb_find(&c, 0, "Book") != UX_CFB_NONE)
+            f = ux_format_by_name("xls");
+        else if (ux_cfb_find(&c, 0, "PowerPoint Document") != UX_CFB_NONE) f = ux_format_by_name("ppt");
+        else if (ux_cfb_find(&c, 0, "__properties_version1.0") != UX_CFB_NONE) f = ux_format_by_name("msg");
+        ux_cfb_close(&c);
+        if (f) return f;
+    }
+    /* encrypted OOXML or damaged files: the extension decides */
+    for (f = ux_formats(); f->name; f++)
+        if (ext_is(ext, f) && (!strcmp(f->name, "doc") || !strcmp(f->name, "xls") || !strcmp(f->name, "ppt") ||
+                               !strcmp(f->name, "msg") || !strcmp(f->name, "docx") || !strcmp(f->name, "xlsx") ||
+                               !strcmp(f->name, "pptx")))
+            return f;
+    return ux_format_by_name("cfb");
 }
 
 /* Lines of "Name: value" at the start with at least one well-known header. */
@@ -150,7 +174,7 @@ const ux_format *ux_detect(const uint8_t *d, size_t n, const char *ext)
         if (contains(d, lim, "%PDF-")) return ux_format_by_name("pdf");
     }
     if (has_prefix(d, n, "PK\x03\x04", 4) || has_prefix(d, n, "PK\x05\x06", 4)) return zip_kind(d, n, ext);
-    if (has_prefix(d, n, "\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1", 8)) return ux_format_by_name("cfb");
+    if (has_prefix(d, n, "\xD0\xCF\x11\xE0\xA1\xB1\x1A\xE1", 8)) return cfb_kind(d, n, ext);
     if (has_prefix(d, n, "{\\rtf", 5)) return ux_format_by_name("rtf");
     if (looks_binary(d, n)) return NULL;
 

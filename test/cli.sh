@@ -124,6 +124,23 @@ grep -q 'Outlook' "$T/out" && ok || bad "pdf repaired xref"
 printf '%%PDF-1.4\n%%%%EOF\n' > "$T/empty.pdf"
 expect_rc 1 "pdf without objects" "$EXE" "$T/empty.pdf"
 
+# legacy Office: detection by stream names, encryption, damage
+cp "$C/sales.xls" "$T/sheet.bin"
+expect_rc 0 "xls detected without extension" "$EXE" "$T/sheet.bin"
+grep -q 'Widget' "$T/out" && ok || bad "xls content"
+expect_rc 0 "excel 95 codepage" "$EXE" "$C/cyrillic95.xls"
+grep -q 'Москва' "$T/out" && ok || bad "biff5 cp1251 text"
+for f in doc xls ppt; do
+  expect_rc 1 "encrypted $f" "$EXE" "$DIR/data/encrypted.$f"
+  grep -q 'E_PASSWORD' "$T/err" && ok || bad "encrypted $f reports E_PASSWORD"
+done
+head -c 4096 "$C/report.doc" > "$T/trunc.doc"
+expect_rc 1 "truncated doc" "$EXE" "$T/trunc.doc"
+head -c 3000 "$C/sales.xls" > "$T/trunc.xls"
+"$EXE" "$T/trunc.xls" > /dev/null 2>&1; [ $? -le 1 ] && ok || bad "truncated xls does not crash"
+printf '\320\317\021\340\241\261\032\341' > "$T/magic.ppt"
+expect_rc 1 "cfb magic only" "$EXE" "$T/magic.ppt"
+
 # empty input is fine
 expect_rc 0 "empty input" "$EXE" "$C/empty.txt"
 

@@ -83,6 +83,9 @@ JSON line:
 | xlsx/xlsm | ZIP with `xl/workbook.xml` | one heading per sheet, then one table per connected region of non-empty cells (as docling splits sheets); shared and inline strings, booleans, errors, numbers formatted like Excel's General, dates and times from built-in and custom number formats (1900 and 1904 systems); merged cells repeat their value |
 | pdf | `%PDF-` in the first 1 KiB | the text layer, laid out without models: see below |
 | pptx | ZIP with `ppt/presentation.xml` | slides in presentation order; title placeholders become headings (the first slide's centred title is the document title); body placeholders and bulleted paragraphs become list items with their level; tables with merges |
+| doc | compound file with a `WordDocument` stream | Word 97–2003: text through the piece table (8-bit and UTF-16 pieces), headings from built-in heading styles, `Heading n`/`Title` style names or outline levels (so localized style names work), bullet and numbered lists from the list tables, tables with merged cells laid out on their cell edges, field results without field codes, inline pictures as pictures. Word 6/95 files give their text as paragraphs |
+| xls | compound file with a `Workbook` or `Book` stream | Excel 97–2003 (BIFF8) and Excel 5/95 (BIFF5, codepage from the file): the same output as xlsx — a heading per worksheet, one table per region, numbers and dates formatted from the cell's number format, formula results, merged cells |
+| ppt | compound file with a `PowerPoint Document` stream | PowerPoint 97–2003: slides in order through the persist directory (stream order when it is damaged); shapes top to bottom; title placeholders become headings, body text and bulleted paragraphs list items (numbered when the paragraph has automatic numbering), tables rebuilt from their cells' positions; notes pages are skipped |
 
 Text decoding: a BOM always wins; then `--charset`; then BOM-less UTF-16
 by NUL pattern; then UTF-8 if valid, else Windows-1252. Malformed UTF-8 is
@@ -91,11 +94,18 @@ replaced with U+FFFD; NUL bytes are dropped; CRLF and CR become LF.
 ZIP containers are opened through their central directory with a
 built-in DEFLATE decoder; XML is read with a non-validating parser that
 never expands DTD entities. Encrypted (CFB-wrapped) Office files report
-`E_PASSWORD`. Decompressed parts are capped at 200 × the input size
+`E_PASSWORD`, and so do password-protected doc, xls and ppt files: their
+RC4 encryption is recognised but not decrypted yet. Decompressed parts are capped at 200 × the input size
 (at least 64 MiB) and `--max-bytes`.
 
-Detected but not yet parsed (exit 1, `E_FMT`): odf, epub, cfb
-(doc/xls/ppt/msg), rtf, email (eml/mhtml), other zip.
+Legacy Office files are compound files (OLE2): a built-in reader follows
+their allocation tables with every chain bounded, so cyclic or truncated
+files end instead of looping. 8-bit text is decoded through built-in
+codepage tables (Windows 874 and 1250–1258, Shift_JIS, GBK, UHC, Big5,
+EUC, ISO-2022-JP, ISO-8859-x, KOI8, Mac and DOS codepages).
+
+Detected but not yet parsed (exit 1, `E_FMT`): odf, epub, msg, other
+compound files, rtf, email (eml/mhtml), other zip.
 
 ### PDF
 
@@ -196,6 +206,10 @@ compatibility and another spec's choice conflicted, docling won:
   on docling's own test PDFs).
 - Charts, images, comments, headers/footers and footnotes in Office files
   are not extracted yet; docling turns some charts into tables.
+- doc, xls and ppt: docling converts them with LibreOffice first. A Word
+  `Title` paragraph comes out as a top-level section header (`##`), as in
+  docling's results for .doc; every PowerPoint slide title is a `#`
+  heading. Bold and italic inside table cells are not marked.
 - Checkbox list items and East Asian list numbering are rendered as plain
   list items.
 - Code fence info strings map to docling's `CodeLanguageLabel` when they

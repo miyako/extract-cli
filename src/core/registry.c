@@ -13,7 +13,11 @@ static const char *const ext_xlsx[] = {"xlsx", "xlsm", NULL};
 static const char *const ext_pptx[] = {"pptx", "pptm", NULL};
 static const char *const ext_odf[] = {"odt", "ods", "odp", NULL};
 static const char *const ext_epub[] = {"epub", NULL};
-static const char *const ext_cfb[] = {"doc", "xls", "ppt", "msg", NULL};
+static const char *const ext_doc[] = {"doc", "dot", NULL};
+static const char *const ext_xls[] = {"xls", "xlt", NULL};
+static const char *const ext_ppt[] = {"ppt", "pps", "pot", NULL};
+static const char *const ext_msg[] = {"msg", NULL};
+static const char *const ext_cfb[] = {NULL};
 static const char *const ext_rtf[] = {"rtf", NULL};
 static const char *const ext_eml[] = {"eml", "mht", "mhtml", NULL};
 static const char *const ext_zip[] = {"zip", NULL};
@@ -30,7 +34,11 @@ static const ux_format formats[] = {
     {"pptx", "application/vnd.openxmlformats-officedocument.presentationml.presentation", ext_pptx, ux_parse_pptx, "PowerPoint OOXML (slide titles, bullets, tables)"},
     {"odf", "application/vnd.oasis.opendocument.text", ext_odf, NULL, "OpenDocument (planned)"},
     {"epub", "application/epub+zip", ext_epub, NULL, "EPUB (planned)"},
-    {"cfb", "application/x-ole-storage", ext_cfb, NULL, "legacy Office / Outlook compound file (planned)"},
+    {"doc", "application/msword", ext_doc, ux_parse_doc, "Word 97-2003 (headings, lists, tables)"},
+    {"xls", "application/vnd.ms-excel", ext_xls, ux_parse_xls, "Excel 97-2003 and 5/95 (BIFF8/BIFF5)"},
+    {"ppt", "application/vnd.ms-powerpoint", ext_ppt, ux_parse_ppt, "PowerPoint 97-2003 (slide titles, text)"},
+    {"msg", "application/vnd.ms-outlook", ext_msg, NULL, "Outlook message (planned)"},
+    {"cfb", "application/x-ole-storage", ext_cfb, NULL, "other compound file (not a document)"},
     {"rtf", "application/rtf", ext_rtf, NULL, "RTF (planned)"},
     {"email", "message/rfc822", ext_eml, NULL, "e-mail / MHTML (planned)"},
     {"zip", "application/zip", ext_zip, NULL, "ZIP archive (not a document)"},
