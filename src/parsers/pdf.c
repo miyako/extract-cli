@@ -143,6 +143,8 @@ typedef struct {
     int    furniture;
     int    marker;      /* list marker at the start */
     size_t mk_len;      /* bytes of the marker (with its space) to strip */
+    int    intab;       /* taken by a table drawn without rules */
+    int    infig;       /* drawn by a form XObject smaller than the page (a figure) */
 } pline;
 
 typedef struct {
@@ -354,6 +356,7 @@ static int emit_line(layout *L, const pdf_runs *R, const size_t *ix, size_t n, s
     size_t i, prev = (size_t)-1;
     double wsum = 0, ssum = 0, bsum = 0;
     int bold = 1, italic = 1, mono = 1;
+    size_t nfig = 0;
     memset(&l, 0, sizeof l);
     l.off = L->text.n;
     l.page = page;
@@ -381,6 +384,10 @@ static int emit_line(layout *L, const pdf_runs *R, const size_t *ix, size_t n, s
         bold &= r->bold;
         italic &= r->italic;
         mono &= r->mono;
+        if (r->form > 0 && (size_t)r->form < R->nform) {
+            const double *fb = R->form[r->form];
+            if ((fb[2] - fb[0]) * (fb[3] - fb[1]) < 0.5 * L->pw[page - 1] * L->ph[page - 1]) nfig++;
+        }
         prev = ix[i];
     }
     /* collapse doubled spaces, trim */
@@ -409,6 +416,7 @@ static int emit_line(layout *L, const pdf_runs *R, const size_t *ix, size_t n, s
     l.bold = bold;
     l.italic = italic;
     l.mono = mono;
+    l.infig = nfig * 2 > n;
     {
         size_t k;
         for (k = 0; k < l.n; k++)
@@ -1387,6 +1395,446 @@ static int emit(ux_doc *doc, const layout *L, const paras *P)
     return 0;
 }
 
+/* ------------------------------------------------------ unruled tables */
+
+/* Tables drawn without rules: rows of text pieces (a line split at wide
+ * gaps) that keep to the same columns. A block grows downward from a row
+ * of two or more pieces while each further row either fits the columns
+ * found so far (no piece bridges two of them) or is a short line under
+ * the first column (a wrapped label). It is a table when it has three
+ * columns or more, two rows or more, and short cells, most of them data
+ * (numbers, ticks, codes) rather than words. */
+
+#define UT_MAXCOL 24
+
+typedef struct {
+    size_t a, b;      /* lines ix[a..b) left to right */
+    double top, bot;
+} ut_row;
+
+static const layout *g_lay; /* qsort context (single-threaded use) */
+
+static int cmp_line_rowkey(const void *a, const void *b)
+{
+    const pline *x = &g_lay->v[*(const size_t *)a], *y = &g_lay->v[*(const size_t *)b];
+    double cx = (x->y0 + x->y1) / 2, cy = (y->y0 + y->y1) / 2;
+    if (cx != cy) return cx > cy ? -1 : 1;
+    return x->x0 < y->x0 ? -1 : x->x0 > y->x0;
+}
+
+static int cmp_line_x(const void *a, const void *b)
+{
+    const pline *x = &g_lay->v[*(const size_t *)a], *y = &g_lay->v[*(const size_t *)b];
+    return x->x0 < y->x0 ? -1 : x->x0 > y->x0;
+}
+
+static int line_has_digit(const layout *L, const pline *l)
+{
+    size_t k;
+    for (k = 0; k < l->n; k++)
+        if (L->text.p[l->off + k] >= '0' && L->text.p[l->off + k] <= '9') return 1;
+    return 0;
+}
+
+/* one or two letters or signs: OCR specks, figure labels */
+static int line_tiny(const layout *L, const pline *l) { return l->nchars <= 2 && !line_has_digit(L, l); }
+
+static int ut_col_of(const double (*cols)[2], size_t ncols, const pline *l)
+{
+    size_t c;
+    int hit = -1;
+    for (c = 0; c < ncols; c++)
+        if (l->x0 < cols[c][1] - 1 && l->x1 > cols[c][0] + 1) {
+            if (hit >= 0) return -2; /* bridges two columns */
+            hit = (int)c;
+        }
+    return hit;
+}
+
+static int ut_add_col(double (*cols)[2], size_t *ncols, const pline *l)
+{
+    size_t c, k;
+    int hit = ut_col_of((const double(*)[2])cols, *ncols, l);
+    if (hit == -2) return -1;
+    if (hit >= 0) {
+        if (l->x0 < cols[hit][0]) cols[hit][0] = l->x0;
+        if (l->x1 > cols[hit][1]) cols[hit][1] = l->x1;
+        return 0;
+    }
+    if (*ncols == UT_MAXCOL) return -1;
+    for (c = 0; c < *ncols && cols[c][0] < l->x0; c++) ;
+    for (k = *ncols; k > c; k--) memcpy(cols[k], cols[k - 1], sizeof cols[k]);
+    cols[c][0] = l->x0;
+    cols[c][1] = l->x1;
+    (*ncols)++;
+    return 0;
+}
+
+/* letters of any script (ASCII letters, or any non-ASCII character but
+ * common signs: ticks, crosses, dashes, bullets) */
+static int cell_has_letter(const char *s, size_t n)
+{
+    size_t i;
+    for (i = 0; i < n; i++) {
+        unsigned char c = (unsigned char)s[i];
+        if ((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')) return 1;
+        if (c >= 0xC0) {
+            uint32_t cp = c >= 0xF0 ? 0x10000 : c >= 0xE0 ? (uint32_t)(c & 0x0F) << 12 : (uint32_t)(c & 0x1F) << 6;
+            if (c >= 0xE0 && c < 0xF0 && i + 2 < n) cp |= ((uint32_t)(s[i + 1] & 0x3F) << 6) | (uint32_t)(s[i + 2] & 0x3F);
+            else if (c < 0xE0 && i + 1 < n) cp |= (uint32_t)(s[i + 1] & 0x3F);
+            if (!(cp >= 0x2000 && cp < 0x2BFF) && cp != 0xD7 && cp != 0xB7 && cp != 0xB1) return 1;
+        }
+    }
+    return 0;
+}
+
+/* try a table made of rows[s..e): 1 = made, 0 = not a table, -1 = no memory */
+static int ut_make(layout *L, size_t page, const size_t *ix, const ut_row *rows, size_t s, size_t e,
+                   const unsigned char *cont, double (*cols)[2], size_t ncols)
+{
+    size_t nmain = 0, r, c, i, filled = 0, chars = 0, body = 0, data = 0, base = rows[s].a;
+    size_t *rowmap = NULL, *coff = NULL, *clen = NULL, *cch = NULL, nkeep = 0, keep[UT_MAXCOL], nrk = 0, *rkeep = NULL;
+    unsigned char drop[UT_MAXCOL];
+    int *col = NULL, rc = 0;
+    ux_buf tmp;
+    pdf_table t;
+    ux_buf_init(&tmp);
+    for (r = s; r < e; r++) nmain += !cont[r - s];
+    if (nmain < 2 || ncols < 3) return 0;
+    col = (int *)malloc((rows[e - 1].b - base + 1) * sizeof *col);
+    rowmap = (size_t *)malloc((e - s) * sizeof *rowmap);
+    coff = (size_t *)calloc(nmain * ncols, sizeof *coff);
+    clen = (size_t *)calloc(nmain * ncols, sizeof *clen);
+    cch = (size_t *)calloc(nmain * ncols, sizeof *cch);
+    rkeep = (size_t *)malloc(nmain * sizeof *rkeep);
+    if (!col || !rowmap || !coff || !clen || !cch || !rkeep) { rc = -1; goto out; }
+    { /* rows: a row of cells and the wrapped lines under it (header lines above the first) */
+        size_t m = (size_t)-1;
+        for (r = s; r < e; r++) {
+            if (!cont[r - s]) m++;
+            rowmap[r - s] = m == (size_t)-1 ? 0 : m;
+        }
+    }
+    for (r = s; r < e; r++)
+        for (i = rows[r].a; i < rows[r].b; i++)
+            col[i - base] = cont[r - s] == 2 ? -1 : ut_col_of((const double(*)[2])cols, ncols, &L->v[ix[i]]);
+    /* cell texts, top down */
+    for (r = 0; r < nmain; r++)
+        for (c = 0; c < ncols; c++) {
+            size_t start = tmp.n, rr;
+            for (rr = s; rr < e; rr++) {
+                if (rowmap[rr - s] != r) continue;
+                for (i = rows[rr].a; i < rows[rr].b; i++) {
+                    const pline *l = &L->v[ix[i]];
+                    if (col[i - base] != (int)c) continue;
+                    if (tmp.n > start) ux_buf_putc(&tmp, ' ');
+                    ux_buf_put(&tmp, L->text.p + l->off, l->n);
+                    cch[r * ncols + c] += l->nchars;
+                }
+            }
+            coff[r * ncols + c] = start;
+            clen[r * ncols + c] = tmp.n - start;
+        }
+    if (tmp.oom) { rc = -1; goto out; }
+    /* columns to drop: stray specks (short, all different, few digits),
+     * and at either edge a column of sentences (the body text beside) */
+    for (c = 0; c < ncols; c++) {
+        size_t f = 0, ch = 0, mx = 0, dig = 0, distinct = 0;
+        for (r = 0; r < nmain; r++) {
+            size_t q = r * ncols + c, k, z;
+            if (!clen[q]) continue;
+            f++;
+            ch += cch[q];
+            if (cch[q] > mx) mx = cch[q];
+            for (z = 0; z < clen[q]; z++)
+                if (tmp.p[coff[q] + z] >= '0' && tmp.p[coff[q] + z] <= '9') break;
+            dig += z < clen[q];
+            for (k = 0; k < r; k++) {
+                size_t p2 = k * ncols + c;
+                if (clen[p2] == clen[q] && !memcmp(tmp.p + coff[p2], tmp.p + coff[q], clen[q])) break;
+            }
+            distinct += k == r;
+        }
+        drop[c] = !f || (f <= 1 ? ch <= 3 : (ch <= 3 * f && mx <= 4 && distinct * 4 >= f * 3 && dig * 2 < f));
+        cch[c] = f ? ch / f : 0; /* reuse: mean characters (row 0 is read already) */
+    }
+    for (c = 0; c < ncols && (drop[c] || cch[c] > 30); c++) drop[c] = 1;
+    for (c = ncols; c > 0 && (drop[c - 1] || cch[c - 1] > 30); c--) drop[c - 1] = 1;
+    for (c = 0; c < ncols; c++)
+        if (!drop[c]) keep[nkeep++] = c;
+    if (nkeep < 3) goto out;
+    /* rows: those left with no cell go (lines of the dropped columns) */
+    for (r = 0; r < nmain; r++) {
+        size_t f = 0;
+        for (c = 0; c < nkeep; c++) f += clen[r * ncols + keep[c]] > 0;
+        if (!f) continue;
+        if (f < 2) goto out; /* every row has two cells or more */
+        rkeep[nrk++] = r;
+        for (c = 0; c < nkeep; c++) {
+            size_t q = r * ncols + keep[c];
+            if (!clen[q]) continue;
+            filled++;
+            /* characters: recount from the text (cch was reused) */
+            {
+                size_t z;
+                for (z = 0; z < clen[q]; z++)
+                    if (((unsigned char)tmp.p[coff[q] + z] & 0xC0) != 0x80) chars++;
+            }
+            if (nrk > 1 && c > 0) {
+                size_t z;
+                int dg = 0, nch = 0;
+                for (z = 0; z < clen[q]; z++) {
+                    if (tmp.p[coff[q] + z] >= '0' && tmp.p[coff[q] + z] <= '9') dg = 1;
+                    if (((unsigned char)tmp.p[coff[q] + z] & 0xC0) != 0x80) nch++;
+                }
+                body++;
+                if (dg || (nch <= 3 && !cell_has_letter(tmp.p + coff[q], clen[q]))) data++;
+                else if (nch <= 4 && clen[q] <= 4) data++; /* codes: PNG, PDF, Yes */
+            }
+        }
+    }
+    if (nrk < 2) goto out;
+    if (chars > 22 * filled) goto out; /* sentences, not cells */
+    { /* equations (cells ending in an operator) and lists side by side */
+        size_t ops = 0, marked = 0, nl = 0;
+        for (r = 0; r < nrk; r++)
+            for (c = 0; c < nkeep; c++) {
+                size_t q = rkeep[r] * ncols + keep[c];
+                const unsigned char *t2 = (const unsigned char *)tmp.p + coff[q];
+                size_t n2 = clen[q];
+                if (!n2) continue;
+                if (strchr("+=-*/", t2[n2 - 1]) ||
+                    (n2 >= 2 && t2[n2 - 2] == 0xC2 && t2[n2 - 1] == 0xB7) ||                       /* · */
+                    (n2 >= 3 && t2[n2 - 3] == 0xE2 && t2[n2 - 2] == 0x88 && t2[n2 - 1] == 0x92) || /* − */
+                    (n2 >= 2 && t2[n2 - 2] == 0xC3 && t2[n2 - 1] == 0x97))                         /* × */
+                    ops++;
+            }
+        for (i = base; i < rows[e - 1].b; i++) {
+            int k = col[i - base];
+            if (k < 0 || drop[k]) continue;
+            nl++;
+            marked += L->v[ix[i]].marker != MK_NONE;
+        }
+        if (ops * 4 >= filled || marked * 2 >= nl) goto out;
+    }
+    /* mostly filled; a header and one row nearly full */
+    if (filled * 5 < nrk * nkeep * 3 || (nrk == 2 && filled + 1 < 2 * nkeep)) goto out;
+    { /* the cells of a row share a baseline (labels of a chart do not), and
+       * the text is not much smaller than the body's (a figure's) */
+        size_t aligned = 0, rr, nsz = 0;
+        double ssum = 0;
+        for (rr = s; rr < e; rr++) {
+            double lo = 1e30, hi = -1e30, hh = 0;
+            if (cont[rr - s]) continue;
+            for (i = rows[rr].a; i < rows[rr].b; i++) {
+                const pline *l = &L->v[ix[i]];
+                int k = col[i - base];
+                if (k < 0 || drop[k]) continue;
+                ssum += l->size;
+                nsz++;
+                if ((size_t)k == keep[0]) continue; /* labels wrap; values keep to the line */
+                if (l->y0 < lo) lo = l->y0;
+                if (l->y0 > hi) hi = l->y0;
+                if (l->y1 - l->y0 > hh) hh = l->y1 - l->y0;
+            }
+            if (hi >= lo && hi - lo <= 0.2 * hh) aligned++;
+        }
+        if (aligned * 10 < nrk * 7) goto out;
+        if (nsz && ssum / (double)nsz < 0.7 * body_size(L)) goto out;
+    }
+    if (!body || data * 2 < body) goto out; /* words, not data */
+    /* emit */
+    memset(&t, 0, sizeof t);
+    t.page = page;
+    t.rows = nrk;
+    t.cols = nkeep;
+    t.x0 = t.y0 = 1e30;
+    t.x1 = t.y1 = -1e30;
+    t.off = (size_t *)calloc(nrk * nkeep, sizeof *t.off);
+    t.len = (size_t *)calloc(nrk * nkeep, sizeof *t.len);
+    if (!t.off || !t.len) {
+        free(t.off);
+        free(t.len);
+        rc = -1;
+        goto out;
+    }
+    {
+        int head_digit = 0, body_digit = 0;
+        for (r = 0; r < nrk; r++)
+            for (c = 0; c < nkeep; c++) {
+                size_t q = rkeep[r] * ncols + keep[c], z;
+                t.off[r * nkeep + c] = L->tabs.text.n;
+                t.len[r * nkeep + c] = clen[q];
+                ux_buf_put(&L->tabs.text, tmp.p + coff[q], clen[q]);
+                for (z = 0; z < clen[q]; z++)
+                    if (tmp.p[coff[q] + z] >= '0' && tmp.p[coff[q] + z] <= '9') {
+                        if (r == 0) head_digit = 1;
+                        else body_digit = 1;
+                    }
+            }
+        t.header_rows = !head_digit && body_digit ? 1 : 0;
+    }
+    for (i = base; i < rows[e - 1].b; i++) { /* the lines in kept cells are the table's */
+        pline *l = &L->v[ix[i]];
+        size_t rr;
+        if (col[i - base] < 0 || drop[col[i - base]]) continue;
+        for (rr = s; rr < e && !(i >= rows[rr].a && i < rows[rr].b); rr++) ;
+        for (r = 0; r < nrk && rkeep[r] != rowmap[rr - s]; r++) ;
+        if (r == nrk) continue;
+        if (l->x0 < t.x0) t.x0 = l->x0;
+        if (l->y0 < t.y0) t.y0 = l->y0;
+        if (l->x1 > t.x1) t.x1 = l->x1;
+        if (l->y1 > t.y1) t.y1 = l->y1;
+        l->intab = 1;
+    }
+    if (L->tabs.n == L->tabs.cap) {
+        size_t nc = L->tabs.cap ? L->tabs.cap * 2 : 8;
+        pdf_table *nv = (pdf_table *)realloc(L->tabs.v, nc * sizeof *nv);
+        if (!nv) {
+            free(t.off);
+            free(t.len);
+            rc = -1;
+            goto out;
+        }
+        L->tabs.v = nv;
+        L->tabs.cap = nc;
+    }
+    L->tabs.v[L->tabs.n++] = t;
+    rc = L->tabs.text.oom ? -1 : 1;
+out:
+    free(col);
+    free(rowmap);
+    free(coff);
+    free(clen);
+    free(cch);
+    free(rkeep);
+    ux_buf_free(&tmp);
+    return rc;
+}
+
+static int unruled_tables(layout *L, size_t page, size_t first, size_t last, const item *pics, size_t npics)
+{
+    size_t *ix = NULL, n = 0, i, k, nrows = 0, s;
+    ut_row *rows = NULL;
+    unsigned char *cont = NULL;
+    int rc = 0;
+    if (L->turn[page - 1] || last <= first) return 0;
+    ix = (size_t *)malloc((last - first) * sizeof *ix);
+    rows = (ut_row *)malloc((last - first) * sizeof *rows);
+    cont = (unsigned char *)malloc(last - first);
+    if (!ix || !rows || !cont) { rc = -1; goto out; }
+    for (i = first; i < last; i++) {
+        const pline *l = &L->v[i];
+        double cx = (l->x0 + l->x1) / 2, cy = (l->y0 + l->y1) / 2;
+        if (l->furniture || l->intab || l->infig) continue;
+        for (k = 0; k < npics; k++)
+            if (pics[k].pic == 1 && cx > pics[k].x0 && cx < pics[k].x1 && cy > pics[k].y0 && cy < pics[k].y1) break;
+        if (k < npics) continue;
+        ix[n++] = i;
+    }
+    if (n < 6) goto out;
+    g_lay = L;
+    qsort(ix, n, sizeof *ix, cmp_line_rowkey);
+    /* rows: lines whose middles are level */
+    for (i = 0; i < n;) {
+        const pline *f = &L->v[ix[i]];
+        double fh = f->y1 - f->y0;
+        ut_row *w = &rows[nrows++];
+        w->a = i;
+        w->top = f->y1;
+        w->bot = f->y0;
+        for (i++; i < n; i++) {
+            const pline *l = &L->v[ix[i]];
+            double h = l->y1 - l->y0;
+            double ov = (l->y1 < f->y1 ? l->y1 : f->y1) - (l->y0 > f->y0 ? l->y0 : f->y0);
+            if (ov < 0.6 * (h < fh ? h : fh)) break;
+            if (l->y1 > w->top) w->top = l->y1;
+            if (l->y0 < w->bot) w->bot = l->y0;
+        }
+        w->b = i;
+        qsort(ix + w->a, w->b - w->a, sizeof *ix, cmp_line_x);
+    }
+    for (s = 0; s < nrows;) {
+        double cols[UT_MAXCOL][2], h = rows[s].top - rows[s].bot, prevbot = rows[s].bot;
+        size_t ncols = 0, e, big = 0;
+        for (i = rows[s].a; i < rows[s].b; i++) big += !line_tiny(L, &L->v[ix[i]]);
+        if (big < 2) { s++; continue; }
+        for (i = rows[s].a; i < rows[s].b; i++)
+            if (!line_tiny(L, &L->v[ix[i]]) && ut_add_col(cols, &ncols, &L->v[ix[i]])) break;
+        if (i < rows[s].b) { s++; continue; }
+        cont[0] = 0;
+        for (e = s + 1; e < nrows; e++) {
+            const ut_row *w = &rows[e];
+            double gap = prevbot - w->top, save[UT_MAXCOL][2];
+            size_t nb = 0, savedn = ncols, one = (size_t)-1;
+            int outside = 1;
+            for (i = w->a; i < w->b; i++) {
+                const pline *l = &L->v[ix[i]];
+                if (line_tiny(L, l)) continue;
+                nb++, one = i;
+                if (l->x1 > cols[0][0] - l->size && l->x0 < cols[ncols - 1][1] + l->size) outside = 0;
+            }
+            if (nb && outside) { /* text beside the table (the other page column) */
+                cont[e - s] = 2;
+                continue;
+            }
+            if (nb >= 2) {
+                if (gap > 1.2 * h) break;
+                memcpy(save, cols, sizeof cols);
+                for (i = w->a; i < w->b; i++) {
+                    const pline *l = &L->v[ix[i]];
+                    if (!line_tiny(L, l) && ut_add_col(cols, &ncols, l)) break;
+                }
+                if (i < w->b) { /* bridges the columns: the block ends */
+                    memcpy(cols, save, sizeof cols);
+                    ncols = savedn;
+                    break;
+                }
+                cont[e - s] = 0;
+            } else if (nb == 1) { /* a wrapped label under the first column */
+                const pline *l = &L->v[ix[one]];
+                if (gap > 0.6 * h || l->x0 >= cols[0][1] || (ncols > 1 && l->x1 >= cols[1][0])) break;
+                if (l->x0 < cols[0][0] - 2 * l->size) break;
+                cont[e - s] = 1;
+            } else break;
+            prevbot = w->bot;
+        }
+        /* a table ends on a row, or a wrapped line right under one */
+        while (e > s + 1 && (cont[e - 1 - s] == 2 || (cont[e - 1 - s] && rows[e - 2].bot - rows[e - 1].top > 0.45 * h))) e--;
+        { /* header lines stacked right above the first row, each in one column */
+            size_t s0 = s;
+            double top = rows[s].top;
+            while (s0 > 0) {
+                const ut_row *w = &rows[s0 - 1];
+                size_t nb = 0;
+                if (w->bot - top > 0.15 * h) break;
+                for (i = w->a; i < w->b; i++) {
+                    const pline *l = &L->v[ix[i]];
+                    if (line_tiny(L, l)) continue;
+                    if (ut_col_of((const double(*)[2])cols, ncols, l) < 0) break;
+                    nb++;
+                }
+                if (i < w->b || !nb) break;
+                s0--;
+                top = w->top;
+            }
+            if (s0 < s) {
+                memmove(cont + (s - s0), cont, e - s);
+                memset(cont, 1, s - s0);
+                rc = ut_make(L, page, ix, rows, s0, e, cont, cols, ncols);
+            } else rc = ut_make(L, page, ix, rows, s, e, cont, cols, ncols);
+        }
+        if (rc < 0) goto out;
+        s = rc ? e : s + 1;
+        rc = 0;
+    }
+out:
+    free(ix);
+    free(rows);
+    free(cont);
+    return rc;
+}
+
 static int page_layout(layout *L, paras *P, size_t page)
 {
     size_t first = L->page_first[page - 1], last = page < L->npages ? L->page_first[page] : L->n, i, k, gs = 0;
@@ -1444,6 +1892,10 @@ static int page_layout(layout *L, paras *P, size_t page)
         }
         k++;
     }
+    if (unruled_tables(L, page, first, last, items.v, items.n)) {
+        rc = -1;
+        goto out;
+    }
     for (k = 0; k < L->tabs.n; k++) { /* tables, placed as pictures are */
         const pdf_table *tb = &L->tabs.v[k];
         item it;
@@ -1470,7 +1922,7 @@ static int page_layout(layout *L, paras *P, size_t page)
         item it;
         double cx = (l->x0 + l->x1) / 2, cy = (l->y0 + l->y1) / 2;
         int inside = 0;
-        if (l->furniture) continue;
+        if (l->furniture || l->intab) continue;
         for (k = 0; k < items.n; k++) /* text drawn on a picture belongs to it */
             if (items.v[k].pic == 1 && cx > items.v[k].x0 && cx < items.v[k].x1 && cy > items.v[k].y0 && cy < items.v[k].y1)
                 inside = 1;

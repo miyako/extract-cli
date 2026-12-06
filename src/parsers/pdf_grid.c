@@ -235,7 +235,7 @@ static int build_table(pdf_runs *R, size_t page, const cluster *cl, pdf_tablelis
                     cnt++;
                 }
             if (!cnt) continue;
-            if ((has_v && cnt <= 3) || (nbands >= 3 && cnt <= 10) || (filled == 0 && nbands >= 2 && cnt <= 4 && k + 2 < nseps)) {
+            if ((has_v && cnt <= 3) || (has_v && nbands >= 3 && cnt <= 10) || (filled == 0 && nbands >= 2 && cnt <= 4 && k + 2 < nseps)) {
                 rows[nrows].top = top;
                 rows[nrows].bot = bot;
                 nrows++;

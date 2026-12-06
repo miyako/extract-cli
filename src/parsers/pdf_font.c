@@ -422,6 +422,16 @@ static void load_descriptor(pdf *p, pdf_font *f, pdf_obj *fd, const char *base)
               contains_ci(base, "cmb10") || contains_ci(base, "-sb") || contains_ci(base, "-hv");
 }
 
+/* before reading an embedded Type 1 program's encoding: Symbol and
+ * ZapfDingbats subsets keep their standard codes but name glyphs in ways
+ * the glyph list does not know (a19, a20, ...), so those codes keep the
+ * standard meaning */
+static void init_builtin(uint32_t tab[256], int stdidx, const uint16_t *basetab)
+{
+    int k;
+    for (k = 0; k < 256; k++) tab[k] = (stdidx == 6 || stdidx == 7) && basetab ? basetab[k] : 0;
+}
+
 static void load_simple(pdf *p, pdf_font *f, pdf_obj *d, const char *base)
 {
     pdf_obj *enc = pdf_dget(p, d, "Encoding"), *fd = pdf_dget(p, d, "FontDescriptor");
@@ -443,7 +453,7 @@ static void load_simple(pdf *p, pdf_font *f, pdf_obj *d, const char *base)
         else if (!f->type3 && fd) {
             pdf_obj *ff = pdf_dget(p, fd, "FontFile");
             uint32_t tab[256];
-            memset(tab, 0, sizeof tab);
+            init_builtin(tab, stdidx, basetab);
             if (ff && type1_builtin(p, ff, tab)) {
                 for (k = 0; k < 256; k++) f->uni[k] = tab[k];
                 basetab = NULL;
@@ -465,7 +475,7 @@ static void load_simple(pdf *p, pdf_font *f, pdf_obj *d, const char *base)
         /* no /Encoding: an embedded Type 1 program's own encoding applies */
         pdf_obj *ff = pdf_dget(p, fd, "FontFile");
         uint32_t tab[256];
-        memset(tab, 0, sizeof tab);
+        init_builtin(tab, stdidx, basetab);
         if (ff && type1_builtin(p, ff, tab)) {
             for (k = 0; k < 256; k++) f->uni[k] = tab[k];
             basetab = NULL;

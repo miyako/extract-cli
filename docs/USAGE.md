@@ -125,7 +125,7 @@ The PDF reader is built in (no PDFium or other library):
   password. A missing or wrong password is `E_PASSWORD`; files with an
   empty user password open without one.
 - **Text**: ToUnicode CMaps, simple-font encodings (standard, WinAnsi,
-  MacRoman, PDFDoc, Symbol, Differences, the built-in encoding of
+  MacRoman, PDFDoc, Symbol, ZapfDingbats, Differences, the built-in encoding of
   embedded Type 1 programs) through the Adobe Glyph List, composite fonts
   with Identity, UCS-2/UTF-16 or embedded CMaps, Type 3 fonts, form
   XObjects, the standard 14 font widths when a font has none. Ligatures
@@ -154,12 +154,19 @@ The PDF reader is built in (no PDFium or other library):
   inner rule are the header, and right-to-left cell text is reordered.
   Rules around pictures, and grids of very short labels, are not taken
   as tables.
+  Tables drawn without rules are found from the text alone: rows whose
+  pieces keep to the same three or more columns, short wrapped labels
+  under the first column, and header lines stacked above. Such a block
+  is kept only when its cells are short and mostly data (numbers, ticks,
+  codes) and its rows share a baseline, so author blocks, equations,
+  side-by-side lists, chart labels and the body text of a neighbouring
+  page column stay text. Text drawn inside a figure is never a table.
 - **JSON** carries `prov` (page and bottom-left bounding box) for every
   item and the page sizes.
 
 Not done: OCR of scanned pages (a document without a text layer converts
-with a warning and no text), tables drawn without any rules (their text
-comes out as paragraphs), row spans, form field values, annotations.
+with a warning and no text), two-column tables drawn without rules,
+row spans, form field values, annotations.
 
 ## Output formats
 
@@ -238,9 +245,9 @@ compatibility and another spec's choice conflicted, docling won:
 - `prov` is empty for non-paged formats, as in docling; PDF items carry
   the page and a bounding box.
 - PDF: docling uses layout and table-structure models; extract uses
-  geometry only. Only ruled tables are found (docling's model also finds
-  tables with no lines, and keeps right-to-left cell text in visual
-  order), heading detection relies on font size, weight and section
+  geometry only. Tables without rules need three columns of mostly
+  data (docling's model finds any table, and keeps right-to-left cell
+  text in visual order), heading detection relies on font size, weight and section
   numbers, and figure text is only removed for images and small-text
   form XObjects (vector drawings keep their labels).
   `test/docling_compare.py ... pdf` scores the difference (mean 86 of 100
