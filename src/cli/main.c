@@ -291,14 +291,27 @@ static void split_name(const char *path, char *stem, size_t scap, const char **e
 static int mkdirs(const char *path)
 {
     char tmp[4096];
-    size_t i, n = strlen(path);
+    size_t i = 1, n = strlen(path);
     if (n == 0 || n >= sizeof tmp) return -1;
     memcpy(tmp, path, n + 1);
-    for (i = 1; i <= n; i++) {
+#ifdef _WIN32
+    if (n >= 2 && tmp[1] == ':') {
+        i = 2;
+        if (tmp[i] == '/' || tmp[i] == '\\') i++;
+    } else if (n >= 2 && (tmp[0] == '/' || tmp[0] == '\\') &&
+               (tmp[1] == '/' || tmp[1] == '\\')) {
+        i = 2;
+        while (i < n && tmp[i] != '/' && tmp[i] != '\\') i++;
+        if (i < n) i++;
+        while (i < n && tmp[i] != '/' && tmp[i] != '\\') i++;
+    }
+#endif
+    for (; i <= n; i++) {
         if (tmp[i] == '/' || tmp[i] == '\\' || tmp[i] == '\0') {
             char c = tmp[i];
             tmp[i] = '\0';
-            if (!is_dir(tmp) && ux_mkdir(tmp) != 0 && errno != EEXIST) return -1;
+            if (!is_dir(tmp) && ux_mkdir(tmp) != 0 &&
+                (errno != EEXIST || !is_dir(tmp))) return -1;
             tmp[i] = c;
         }
     }
