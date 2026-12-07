@@ -1,0 +1,138 @@
+name: Build
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: publish
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    runs-on: ubuntu-24.04
+    outputs:
+      source_sha: ${{ steps.source.outputs.source_sha }}
+      release_tag: ${{ steps.source.outputs.release_tag }}
+    steps:
+      - name: Require manual publication from main
+        if: github.ref != 'refs/heads/main'
+        run: |
+          echo "Build must be run on main." >&2
+          exit 1
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.sha }}
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Validate immutable source version, main ancestry and release availability before builds
+        id: source
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/release_source.py --repository "$GITHUB_REPOSITORY" preflight
+
+  static-linux:
+    needs: preflight
+    runs-on: ubuntu-24.04
+    container: alpine:3.20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.preflight.outputs.source_sha }}
+      - run: apk add --no-cache build-base cmake file
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DEXTRACT_STATIC=ON -DEXTRACT_WERROR=ON
+      - run: cmake --build build --parallel
+      - run: cd build && ctest --output-on-failure
+      - name: verify static
+        run: file build/extract | grep -q 'static' && ! ldd build/extract 2>/dev/null | grep -q '=>'
+      - name: Report binary size
+        run: ls -l build/extract
+      - name: Stage release asset
+        run: mv build/extract extract-linux-musl-x86_64
+      - uses: actions/upload-artifact@v4
+        with:
+          name: extract-linux-musl-x86_64
+          path: extract-linux-musl-x86_64
+          if-no-files-found: error
+          retention-days: 7
+
+  macos-universal:
+    needs: preflight
+    runs-on: macos-14
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.preflight.outputs.source_sha }}
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DEXTRACT_WERROR=ON -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+      - run: cmake --build build --parallel
+      - run: cd build && ctest --output-on-failure
+      - name: verify universal
+        run: lipo -archs build/extract | grep -q arm64 && lipo -archs build/extract | grep -q x86_64
+      - name: Report binary size
+        run: ls -l build/extract
+      - name: Stage release asset
+        run: mv build/extract extract-macos-universal
+      - uses: actions/upload-artifact@v4
+        with:
+          name: extract-macos-universal
+          path: extract-macos-universal
+          if-no-files-found: error
+          retention-days: 7
+
+  windows-static:
+    needs: preflight
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.preflight.outputs.source_sha }}
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DEXTRACT_STATIC=ON
+      - run: cmake --build build --config Release --parallel
+      - run: cd build && ctest -C Release --output-on-failure
+      - name: Report binary size
+        shell: bash
+        run: ls -l build/Release/extract.exe
+      - name: Stage release asset
+        shell: bash
+        run: mv build/Release/extract.exe extract-windows-x64.exe
+      - uses: actions/upload-artifact@v4
+        with:
+          name: extract-windows-x64
+          path: extract-windows-x64.exe
+          if-no-files-found: error
+          retention-days: 7
+
+  publish:
+    needs: [preflight, static-linux, macos-universal, windows-static]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.preflight.outputs.source_sha }}
+          fetch-depth: 0
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/download-artifact@v4
+        with:
+          name: extract-linux-musl-x86_64
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: extract-macos-universal
+          path: dist
+      - uses: actions/download-artifact@v4
+        with:
+          name: extract-windows-x64
+          path: dist
+      - name: Verify assets, create the main-only version tag and publish the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.preflight.outputs.release_tag }}
+          RELEASE_SHA: ${{ needs.preflight.outputs.source_sha }}
+        run: python scripts/release_assets.py --repository "$GITHUB_REPOSITORY" --tag "$TAG" --sha "$RELEASE_SHA" --create-tag --publish
