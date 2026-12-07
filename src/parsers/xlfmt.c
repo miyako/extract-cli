@@ -144,7 +144,12 @@ static int cast_number(const char *t, size_t n, double v, char *repr, size_t cap
     if (i == n || cap < 3) { py_float(repr, cap, v); return 0; }
     while (i + 1 < n && t[i] == '0') i++;
     if (neg && !(n - i == 1 && t[i] == '0')) repr[k++] = '-';
-    for (; i < n && k + 1 < cap; i++) repr[k++] = t[i];
+    if (k + 1 < cap) {
+        size_t room = cap - 1 - k, avail = n - i;
+        size_t m = avail < room ? avail : room;
+        memcpy(repr + k, t + i, m);
+        k += m;
+    }
     repr[k] = '\0';
     return 1;
 }
