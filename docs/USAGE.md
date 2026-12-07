@@ -260,6 +260,11 @@ than links and form fields.
   `--tokenizer PATH`; ordinary parsing and other output formats never
   load or depend on a GGUF file.
 
+Release binaries ending in `-no-gguf` (or `-no-gguf.exe`) omit GGUF
+tokenization and chunks; `formats` and `--help` reflect this. Select the
+`-gguf` release binary to use these options. Build a no-GGUF binary with
+`-DEXTRACT_ENABLE_GGUF=OFF`.
+
 The default build uses a dependency-free GGUF tokenizer that supports only
 `tokenizer.ggml.model = gpt2` with `tokenizer.ggml.pre = gpt2`, and only
 ASCII input. Token IDs are exact for this supported byte-BPE contract.

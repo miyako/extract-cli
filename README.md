@@ -66,6 +66,13 @@ dependency-free. See [`docs/STATIC_TOKENIZER.md`](docs/STATIC_TOKENIZER.md)
 for provenance, build flags and platform linkage guarantees. macOS still
 dynamically links its required system libraries.
 
+Release assets are provided in two variants for each platform:
+`*-gguf` includes the statically linked llama.cpp tokenizer and chunks output;
+`*-no-gguf` omits GGUF tokenization and chunks entirely. To build the latter
+yourself, set `-DEXTRACT_ENABLE_GGUF=OFF`. Both retain the ordinary document
+conversion formats. The default local build retains its limited built-in
+ASCII GPT-2 tokenizer unless GGUF is disabled explicitly.
+
 ## Usage
 
 ```bash

@@ -27,12 +27,24 @@ expect_rc 0 "formats" "$EXE" formats
 grep -q '^  md ' "$T/out" && ok || bad "formats lists md"
 grep -q '^  yaml ' "$T/out" && ok || bad "formats lists yaml"
 grep -q '^  doctags ' "$T/out" && ok || bad "formats lists doctags"
-grep -q '^  chunks ' "$T/out" && ok || bad "formats lists chunks"
+if [ "${EXTRACT_TEST_NO_GGUF:-0}" = "1" ]; then
+  if grep -q '^  chunks ' "$T/out"; then bad "formats must omit chunks"; else ok; fi
+else
+  grep -q '^  chunks ' "$T/out" && ok || bad "formats lists chunks"
+fi
 expect_rc 2 "no sources" "$EXE"
 expect_rc 2 "unknown option" "$EXE" --bogus "$C/crlf.txt"
 expect_rc 2 "unknown --to" "$EXE" --to nope "$C/crlf.txt"
-expect_rc 3 "chunks requires tokenizer" "$EXE" --to chunks "$C/crlf.txt"
-grep -q 'E_TOKENIZER.*requires --tokenizer' "$T/err" && ok || bad "missing chunks tokenizer message"
+if [ "${EXTRACT_TEST_NO_GGUF:-0}" = "1" ]; then
+  expect_rc 2 "chunks unavailable" "$EXE" --to chunks "$C/crlf.txt"
+  grep -q 'this build has no GGUF support' "$T/err" && ok || bad "disabled GGUF message"
+  expect_rc 2 "tokenizer unavailable" "$EXE" --tokenizer dummy "$C/crlf.txt"
+  "$EXE" --help >"$T/out"
+  if grep -q -- '--tokenizer' "$T/out"; then bad "help advertises GGUF"; else ok; fi
+else
+  expect_rc 3 "chunks requires tokenizer" "$EXE" --to chunks "$C/crlf.txt"
+  grep -q 'E_TOKENIZER.*requires --tokenizer' "$T/err" && ok || bad "missing chunks tokenizer message"
+fi
 expect_rc 2 "several formats need --output" "$EXE" --to md --to json "$C/crlf.txt"
 expect_rc 2 "--output-file with two sources" "$EXE" --output-file "$T/x" "$C/crlf.txt" "$C/cp1252.txt"
 expect_rc 1 "missing file" "$EXE" "$T/does-not-exist.txt"
@@ -53,7 +65,9 @@ expect_rc 0 "doctags output" "$EXE" --to doctags "$C/escaping.md"
 grep -q '^<doctag>$' "$T/out" && grep -q '&amp;' "$T/out" && ok || bad "doctags escaping"
 
 # Minimal GPT-2 GGUF exercises exact ids, decode, semantic/fixed chunks, and errors.
-if [ "${EXTRACT_TEST_LLAMA_CPP:-0}" = "1" ]; then
+if [ "${EXTRACT_TEST_NO_GGUF:-0}" = "1" ]; then
+  : # Disabled builds reject chunks and omit tokenizer options above.
+elif [ "${EXTRACT_TEST_LLAMA_CPP:-0}" = "1" ]; then
   : # llama.cpp behavior is covered by the dedicated parity integration test.
 elif command -v python3 >/dev/null 2>&1; then
   python3 "$DIR/tools/gen_test_gguf.py" "$T/tokenizer.gguf"

@@ -10,6 +10,7 @@ jobs:
       fail-fast: false
       matrix:
         os: [ubuntu-latest, macos-15, windows-2022]
+        gguf: ["ON", "OFF"]
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
@@ -20,12 +21,12 @@ jobs:
         shell: bash
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then
-            cmake -S . -B build -DEXTRACT_STATIC=ON -DEXTRACT_USE_LLAMA_CPP=ON
+            cmake -S . -B build -DEXTRACT_STATIC=ON -DEXTRACT_ENABLE_GGUF=${{ matrix.gguf }} -DEXTRACT_USE_LLAMA_CPP=${{ matrix.gguf }}
           else
-            cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DEXTRACT_WERROR=ON -DEXTRACT_USE_LLAMA_CPP=ON
+            cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DEXTRACT_WERROR=ON -DEXTRACT_ENABLE_GGUF=${{ matrix.gguf }} -DEXTRACT_USE_LLAMA_CPP=${{ matrix.gguf }}
           fi
       - name: build
-        run: cmake --build build --config Release --parallel
+        run: cmake --build build --config Release --parallel 4
       - name: test
         working-directory: build
         run: ctest -C Release --output-on-failure
@@ -39,7 +40,7 @@ jobs:
           fi
       - uses: actions/upload-artifact@v4
         with:
-          name: extract-${{ matrix.os }}
+          name: extract-${{ matrix.os }}-gguf-${{ matrix.gguf }}
           path: |
             build/extract
             build/Release/extract.exe
@@ -47,11 +48,15 @@ jobs:
   static-linux:
     runs-on: ubuntu-latest
     container: alpine:3.20
+    strategy:
+      fail-fast: false
+      matrix:
+        gguf: ["ON", "OFF"]
     steps:
       - uses: actions/checkout@v4
       - run: apk add --no-cache build-base cmake git python3
-      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DEXTRACT_STATIC=ON -DEXTRACT_USE_LLAMA_CPP=ON -DEXTRACT_WERROR=ON
-      - run: cmake --build build --parallel
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DEXTRACT_STATIC=ON -DEXTRACT_ENABLE_GGUF=${{ matrix.gguf }} -DEXTRACT_USE_LLAMA_CPP=${{ matrix.gguf }} -DEXTRACT_WERROR=ON
+      - run: cmake --build build --parallel 4
       - run: cd build && ctest --output-on-failure
       - name: verify static
         run: python3 scripts/check_static_linkage.py build/extract --fully-static
@@ -67,7 +72,7 @@ jobs:
         run: |
           gcc -g -O1 -fsanitize=address,undefined -fno-sanitize-recover=all -Iinclude \
             test/fuzz/fuzz_parse.c test/fuzz/standalone.c \
-            src/util/*.c src/core/*.c src/parsers/*.c src/serializers/*.c -lm -o fuzz
+            src/util/*.c src/core/*.c src/parsers/*.c src/serializers/*.c src/tokenizer/*.c -lm -o fuzz
           mkdir seeds
           for f in test/corpus/*; do for k in 0 1 2 3 4; do
             { printf "\\$(printf %o $k)"; cat "$f"; } > "seeds/${k}_$(basename "$f")"; done; done
@@ -85,3 +90,4 @@ jobs:
       - run: pip install docling-core
       - run: make
       - run: python test/conformance.py build/extract
+      - run: python test/test_release_assets.py

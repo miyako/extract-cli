@@ -9,7 +9,9 @@ static const ux_serializer sers[] = {
     {"html", "html", ux_ser_html},
     {"text", "txt", ux_ser_text},
     {"doctags", "doctags", ux_ser_doctags},
+#ifndef EXTRACT_NO_GGUF
     {"chunks", "jsonl", ux_ser_chunks},
+#endif
     {NULL, NULL, NULL}};
 
 const ux_serializer *ux_serializers(void) { return sers; }

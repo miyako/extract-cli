@@ -9,7 +9,11 @@ import sys
 
 from release_ref import create_tag, verify
 
-ASSETS = ("extract-linux-musl-x86_64", "extract-macos-universal", "extract-windows-x64.exe")
+ASSETS = (
+    "extract-linux-musl-x86_64-gguf", "extract-linux-musl-x86_64-no-gguf",
+    "extract-macos-universal-gguf", "extract-macos-universal-no-gguf",
+    "extract-windows-x64-gguf.exe", "extract-windows-x64-no-gguf.exe",
+)
 
 
 def sha256(path):
@@ -58,6 +62,8 @@ def publish(root, repository, tag, revision, *, create=False, do_publish=False):
     sizes = ", ".join(f"{path.name} {path.stat().st_size} bytes"
                       for path in assets if path.name != "SHA256SUMS")
     notes = (f"Release {tag} built from commit {revision}.\n\n"
+             "The `-gguf` binaries support GGUF tokenization and chunks; "
+             "`-no-gguf` binaries omit both features.\n\n"
              f"Binary sizes: {sizes}.\n\n"
              "SHA256SUMS contains the SHA-256 digest of every attached binary.")
     subprocess.run(["gh", "release", "create", tag, *(str(path) for path in assets),

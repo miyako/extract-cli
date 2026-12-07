@@ -2,7 +2,7 @@
  * unavailable. Build with any compiler plus -fsanitize=address,undefined:
  *   cc -g -O1 -fsanitize=address,undefined -Iinclude test/fuzz/fuzz_parse.c \
  *      test/fuzz/standalone.c <all files of src/util src/core src/parsers
- *      src/serializers> -o fuzz_standalone
+ *      src/serializers src/tokenizer> -lm -o fuzz_standalone
  *   FUZZ_SEED=7 ./fuzz_standalone ITERATIONS SEED_FILE...
  */
 #include <stdint.h>

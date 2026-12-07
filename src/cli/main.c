@@ -103,7 +103,11 @@ static void usage(FILE *f)
           "directory, or - for standard input.\n"
           "\n"
           "options:\n"
+#ifdef EXTRACT_NO_GGUF
+          "  -t, --to FMT           output format: md json yaml html text doctags   [md]\n"
+#else
           "  -t, --to FMT           output format: md json yaml html text doctags chunks   [md]\n"
+#endif
           "  -f, --from FMT         only process inputs detected as FMT (repeatable)\n"
           "  -o, --output DIR       write DIR/<stem>.<ext> for every source and format\n"
           "      --output-file PATH exact output path (one source, one --to); - = stdout\n"
@@ -117,6 +121,7 @@ static void usage(FILE *f)
           "      --abort-on-error   stop at the first failing source\n"
           "      --fail-on never|failure|partial                       [failure]\n"
           "      --compact          compact JSON output\n"
+#ifndef EXTRACT_NO_GGUF
           "      --tokenizer PATH   GGUF tokenizer required for chunks\n"
           "      --max-tokens N     chunk token budget                         [512]\n"
           "      --overlap N        blocks (semantic) or tokens (fixed)       [0]\n"
@@ -125,6 +130,7 @@ static void usage(FILE *f)
           "      --pad / --no-pad   fixed chunks only                          [off]\n"
           "      --pad-reserve N    fixed-mode token headroom; -1 = automatic  [automatic]\n"
           "      --chunks-as-tokens include token_ids in chunks JSONL\n"
+#endif
           "  -v, --verbose          report every file and its warnings\n"
           "  -q, --quiet            report nothing but usage errors\n"
           "      --version          print the version and exit\n"
@@ -531,6 +537,7 @@ static int parse_size(const char *s, size_t *out)
     return 0;
 }
 
+#ifndef EXTRACT_NO_GGUF
 static int parse_ratio(const char *s, double *out)
 {
     char *end;
@@ -541,6 +548,7 @@ static int parse_ratio(const char *s, double *out)
     *out = v;
     return 0;
 }
+#endif
 
 static int arg_err(const char *fmt, const char *a)
 {
@@ -699,6 +707,10 @@ int main(int argc, char **argv)
             NEED_VALUE();
             s = ux_serializer_by_name(val);
             if (!s) {
+#ifdef EXTRACT_NO_GGUF
+                if (!strcmp(val, "chunks"))
+                    { status = arg_err("%s", "chunks output is unavailable: this build has no GGUF support"); goto done; }
+#endif
                 if (!strcmp(val, "yaml") || !strcmp(val, "doctags") || !strcmp(val, "chunks") ||
                     !strcmp(val, "html_split_page") || !strcmp(val, "vtt") || !strcmp(val, "latex"))
                     { status = arg_err("output format '%s' is not implemented yet", val); goto done; }
@@ -721,6 +733,7 @@ int main(int argc, char **argv)
         } else if (!strcmp(name, "--output-file")) {
             NEED_VALUE();
             o.output_file = val;
+#ifndef EXTRACT_NO_GGUF
         } else if (!strcmp(name, "--tokenizer")) {
             NEED_VALUE();
             o.tokenizer_path = val;
@@ -754,6 +767,7 @@ int main(int argc, char **argv)
             o.chunks.pad_reserve = (int)n;
         } else if (!strcmp(name, "--chunks-as-tokens")) {
             o.chunks.include_token_ids = 1;
+#endif
         } else if (!strcmp(name, "-r") || !strcmp(name, "--recursive")) {
             o.recursive = 1;
         } else if (!strcmp(name, "--charset")) {
@@ -812,6 +826,7 @@ int main(int argc, char **argv)
         goto done;
     }
     if (!o.n_to) o.to[o.n_to++] = ux_serializer_by_name("md");
+#ifndef EXTRACT_NO_GGUF
     {
         int j, wants_chunks = 0;
         for (j = 0; j < o.n_to; j++) if (!strcmp(o.to[j]->name, "chunks")) wants_chunks = 1;
@@ -845,6 +860,7 @@ int main(int argc, char **argv)
             }
         }
     }
+#endif
 
     /* expand directories */
     for (k = 0; k < sources.n; k++) {
@@ -883,7 +899,9 @@ int main(int argc, char **argv)
     if (o.verbose && !o.quiet && !o.report_json)
         fprintf(stderr, "extract: %d converted, %d failed\n", n_ok, n_fail);
 done:
+#ifndef EXTRACT_NO_GGUF
     ux_tok_close(o.tokenizer);
+#endif
     sv_free(&sources);
     sv_free(&files);
     sv_free(&used);

@@ -38,30 +38,46 @@ jobs:
     needs: preflight
     runs-on: ubuntu-24.04
     container: alpine:3.20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: gguf
+            enabled: "ON"
+          - variant: no-gguf
+            enabled: "OFF"
     steps:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.preflight.outputs.source_sha }}
       - run: apk add --no-cache build-base cmake file git python3
-      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DEXTRACT_STATIC=ON -DEXTRACT_USE_LLAMA_CPP=ON -DEXTRACT_WERROR=ON
-      - run: cmake --build build --parallel
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DEXTRACT_STATIC=ON -DEXTRACT_ENABLE_GGUF=${{ matrix.enabled }} -DEXTRACT_USE_LLAMA_CPP=${{ matrix.enabled }} -DEXTRACT_WERROR=ON
+      - run: cmake --build build --parallel 4
       - run: cd build && ctest --output-on-failure
       - name: verify static
         run: python3 scripts/check_static_linkage.py build/extract --fully-static
       - name: Report binary size
         run: ls -l build/extract
       - name: Stage release asset
-        run: mv build/extract extract-linux-musl-x86_64
+        run: mv build/extract extract-linux-musl-x86_64-${{ matrix.variant }}
       - uses: actions/upload-artifact@v4
         with:
-          name: extract-linux-musl-x86_64
-          path: extract-linux-musl-x86_64
+          name: extract-linux-musl-x86_64-${{ matrix.variant }}
+          path: extract-linux-musl-x86_64-${{ matrix.variant }}
           if-no-files-found: error
           retention-days: 7
 
   macos-universal:
     needs: preflight
     runs-on: macos-15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: gguf
+            enabled: "ON"
+          - variant: no-gguf
+            enabled: "OFF"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -69,8 +85,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DEXTRACT_WERROR=ON -DEXTRACT_USE_LLAMA_CPP=ON -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
-      - run: cmake --build build --parallel
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DEXTRACT_WERROR=ON -DEXTRACT_ENABLE_GGUF=${{ matrix.enabled }} -DEXTRACT_USE_LLAMA_CPP=${{ matrix.enabled }} -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+      - run: cmake --build build --parallel 4
       - run: cd build && ctest --output-on-failure
       - name: verify static tokenizer dependencies
         run: python scripts/check_static_linkage.py build/extract
@@ -79,17 +95,25 @@ jobs:
       - name: Report binary size
         run: ls -l build/extract
       - name: Stage release asset
-        run: mv build/extract extract-macos-universal
+        run: mv build/extract extract-macos-universal-${{ matrix.variant }}
       - uses: actions/upload-artifact@v4
         with:
-          name: extract-macos-universal
-          path: extract-macos-universal
+          name: extract-macos-universal-${{ matrix.variant }}
+          path: extract-macos-universal-${{ matrix.variant }}
           if-no-files-found: error
           retention-days: 7
 
   windows-static:
     needs: preflight
     runs-on: windows-2022
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - variant: gguf
+            enabled: "ON"
+          - variant: no-gguf
+            enabled: "OFF"
     steps:
       - uses: actions/checkout@v4
         with:
@@ -97,8 +121,8 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DEXTRACT_STATIC=ON -DEXTRACT_USE_LLAMA_CPP=ON
-      - run: cmake --build build --config Release --parallel
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DEXTRACT_STATIC=ON -DEXTRACT_ENABLE_GGUF=${{ matrix.enabled }} -DEXTRACT_USE_LLAMA_CPP=${{ matrix.enabled }}
+      - run: cmake --build build --config Release --parallel 4
       - run: cd build && ctest -C Release --output-on-failure
       - name: verify static tokenizer dependencies
         run: python scripts/check_static_linkage.py build/Release/extract.exe
@@ -107,11 +131,11 @@ jobs:
         run: ls -l build/Release/extract.exe
       - name: Stage release asset
         shell: bash
-        run: mv build/Release/extract.exe extract-windows-x64.exe
+        run: mv build/Release/extract.exe extract-windows-x64-${{ matrix.variant }}.exe
       - uses: actions/upload-artifact@v4
         with:
-          name: extract-windows-x64
-          path: extract-windows-x64.exe
+          name: extract-windows-x64-${{ matrix.variant }}
+          path: extract-windows-x64-${{ matrix.variant }}.exe
           if-no-files-found: error
           retention-days: 7
 
@@ -130,16 +154,9 @@ jobs:
           python-version: '3.12'
       - uses: actions/download-artifact@v4
         with:
-          name: extract-linux-musl-x86_64
+          pattern: extract-*
           path: dist
-      - uses: actions/download-artifact@v4
-        with:
-          name: extract-macos-universal
-          path: dist
-      - uses: actions/download-artifact@v4
-        with:
-          name: extract-windows-x64
-          path: dist
+          merge-multiple: true
       - name: Verify assets, create the main-only version tag and publish the release
         env:
           GH_TOKEN: ${{ github.token }}
