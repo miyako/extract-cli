@@ -1040,6 +1040,19 @@ static void order_rows(const layout *L, item *v, size_t n)
 
 
 /* One XY-cut leaf: lines top to bottom (side-by-side pieces in x order). */
+/* A table of contents entry: the line ends in leader dots and a page
+ * number (digits or roman numerals): "Notices . . . . . vii" */
+static int toc_entry(const char *s, size_t n)
+{
+    size_t e = n, k, dots = 0;
+    while (e > 0 && s[e - 1] == ' ') e--;
+    k = e;
+    while (k > 0 && ((s[k - 1] >= '0' && s[k - 1] <= '9') || strchr("ivxlc", s[k - 1]))) k--;
+    if (k == e || e - k > 6 || (k > 0 && s[k - 1] != ' ' && s[k - 1] != '.')) return 0;
+    while (k > 0 && (s[k - 1] == '.' || s[k - 1] == ' ' || (unsigned char)s[k - 1] == 0xA0)) dots += s[--k] == '.';
+    return dots >= 4;
+}
+
 static int leaf_paras(layout *L, paras *P, item *v, size_t n, size_t page)
 {
     size_t i;
@@ -1142,6 +1155,7 @@ static int leaf_paras(layout *L, paras *P, item *v, size_t n, size_t page)
             } else if (hanging && !l->mono && l->x0 - left > 0.5 * sz && l->x0 - left < 4 * sz) {
                 brk = 0; /* indented under an entry: "561. Springer" continues it */
             } else if (l->marker != MK_NONE) brk = 1;
+            else if (toc_entry(L->text.p + prev->off, prev->n)) brk = 1; /* one contents entry a paragraph */
             else if (fabs(l->size - prev->size) > 0.12 * sz) brk = 1;
             else if (cur->nlines == 1 && fabs(l->size - prev->size) > 0.06 * sz &&
                      (prev->x1 - prev->x0 < 0.8 * (right - left) || cur->marker == MK_NUMBER || cur->marker == MK_KEEP))
@@ -1665,7 +1679,7 @@ static int ut_make(layout *L, size_t page, const size_t *ix, const ut_row *rows,
     size_t nmain = 0, r, c, i, filled = 0, chars = 0, body = 0, data = 0, base = rows[s].a;
     size_t *rowmap = NULL, *coff = NULL, *clen = NULL, *cch = NULL, nkeep = 0, keep[UT_MAXCOL], nrk = 0, *rkeep = NULL;
     unsigned char drop[UT_MAXCOL];
-    int *col = NULL, rc = 0;
+    int *col = NULL, rc = 0, words2 = 0;
     ux_buf tmp;
     pdf_table t;
     ux_buf_init(&tmp);
@@ -1733,10 +1747,27 @@ static int ut_make(layout *L, size_t page, const size_t *ix, const ut_row *rows,
     for (c = 0; c < ncols; c++)
         if (!drop[c]) keep[nkeep++] = c;
     if (nkeep < 3 && (nkeep < 2 || ncols != 2)) goto out;
-    if (nkeep == 2) { /* two columns: labels and short values, mostly numbers, a clear gutter between */
-        size_t nb = 0, num = 0, lab = 0, ch0 = 0, ch1 = 0, paren = 0;
-        double gap = cols[1][0] - cols[0][1];
+    if (nkeep == 2) { /* two columns: labels and short values, mostly numbers, a clear gutter between;
+                       * or words under a bold header */
+        size_t nb = 0, num = 0, lab = 0, ch0 = 0, ch1 = 0, paren = 0, lower = 0;
+        double gap = cols[1][0] - cols[0][1], vx = 1e30;
+        int hb = 1, bb = 1, flush = 1;
         if (nmain < 3 || gap < 1.5 * body_size(L)) goto out;
+        for (r = s; r < e; r++) /* the header row bold, the body not */
+            for (i = rows[r].a; i < rows[r].b; i++) {
+                const pline *l = &L->v[ix[i]];
+                if (col[i - base] < 0) continue;
+                if (rowmap[r - s] == 0 && !cont[r - s]) hb &= l->bold;
+                else if (rowmap[r - s] > 0) bb &= l->bold;
+                if (col[i - base] == 1 && rowmap[r - s] > 0 && l->x0 < vx) vx = l->x0;
+                if (col[i - base] == 0 && !cont[r - s] && rowmap[r - s] > 0) {
+                    unsigned char c0 = (unsigned char)L->text.p[l->off];
+                    lower += c0 >= 'a' && c0 <= 'z';
+                }
+            }
+        for (r = s; r < e; r++) /* values flush left */
+            for (i = rows[r].a; i < rows[r].b; i++)
+                if (col[i - base] == 1 && rowmap[r - s] > 0 && L->v[ix[i]].x0 - vx > 1.5) flush = 0;
         for (r = 1; r < nmain; r++) {
             size_t q0 = r * ncols, q1 = r * ncols + 1, z;
             const char *v = tmp.p + coff[q1];
@@ -1749,7 +1780,11 @@ static int ut_make(layout *L, size_t page, const size_t *ix, const ut_row *rows,
             lab += cell_has_letter(tmp.p + coff[q0], clen[q0]);
             paren += v[0] == '(' && v[clen[q1] - 1] == ')'; /* equation numbers */
         }
-        if (num * 10 < nb * 8 || lab * 10 < nb * 8 || paren * 2 >= nb || ch0 > 25 * nb || ch1 > 15 * nb) goto out;
+        if (lab * 10 < nb * 8 || paren * 2 >= nb || ch0 > 25 * nb) goto out;
+        if (num * 10 < nb * 8 || ch1 > 15 * nb) { /* words */
+            if (nb < 3 || !hb || bb || !flush || lower || ch1 > 30 * nb) goto out;
+            words2 = 1;
+        }
     }
     /* rows: those left with no cell go (lines of the dropped columns) */
     for (r = 0; r < nmain; r++) {
@@ -1782,7 +1817,7 @@ static int ut_make(layout *L, size_t page, const size_t *ix, const ut_row *rows,
         }
     }
     if (nrk < 2) goto out;
-    if (chars > 22 * filled) goto out; /* sentences, not cells */
+    if (chars > (words2 ? 30 : 22) * filled) goto out; /* sentences, not cells */
     { /* equations (cells ending in an operator) and lists side by side */
         size_t ops = 0, marked = 0, nl = 0;
         for (r = 0; r < nrk; r++)
@@ -1831,7 +1866,7 @@ static int ut_make(layout *L, size_t page, const size_t *ix, const ut_row *rows,
         if (nsz && ssum / (double)nsz < 0.7 * body_size(L)) goto out;
     }
     if (!body) goto out;
-    if (data * 2 < body) { /* words: only with five rows or more, every column flush left or right */
+    if (data * 2 < body && !words2) { /* words: only with five rows or more, every column flush left or right */
         size_t kc, ntl = 0, lower = 0, hyph = 0;
         if (nrk < 5) goto out;
         for (i = base; i < rows[e - 1].b; i++) { /* running text: lines go on in lowercase, words break */
@@ -1904,6 +1939,32 @@ static int ut_make(layout *L, size_t page, const size_t *ix, const ut_row *rows,
             }
             t.header_rows = (!head_digit && body_digit) || (hb && !bb) ? 1 : 0;
         }
+        { /* a row label spans the rows under it with an empty first cell (rows of values) */
+            size_t r0 = t.header_rows, nm = 0;
+            ux_range *mg = (ux_range *)malloc((nrk + 1) * sizeof *mg);
+            if (!mg) {
+                free(t.off);
+                free(t.len);
+                rc = -1;
+                goto out;
+            }
+            while (r0 < nrk) {
+                size_t r1 = r0;
+                if (t.len[r0 * nkeep])
+                    while (r1 + 1 < nrk && !t.len[(r1 + 1) * nkeep]) r1++;
+                if (r1 > r0) {
+                    for (r = r0 + 1; r <= r1; r++) {
+                        t.off[r * nkeep] = t.off[r0 * nkeep];
+                        t.len[r * nkeep] = t.len[r0 * nkeep];
+                    }
+                    mg[nm].r0 = r0, mg[nm].r1 = r1, mg[nm].c0 = mg[nm].c1 = 0;
+                    nm++;
+                }
+                r0 = r1 + 1;
+            }
+            if (nm) t.merges = mg, t.n_merges = nm;
+            else free(mg);
+        }
     }
     for (i = base; i < rows[e - 1].b; i++) { /* the lines in kept cells are the table's */
         pline *l = &L->v[ix[i]];
@@ -1924,6 +1985,7 @@ static int ut_make(layout *L, size_t page, const size_t *ix, const ut_row *rows,
         if (!nv) {
             free(t.off);
             free(t.len);
+            free(t.merges);
             rc = -1;
             goto out;
         }

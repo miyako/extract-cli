@@ -453,12 +453,15 @@ static int build_table(pdf_runs *R, size_t page, const cluster *cl, pdf_tablelis
     xs[nxs++] = x1 + 1;
     ncols = nxs - 1;
     if (ncols < 2 || ncols > 64 || nrows > 2000) goto out;
-    if (has_v && header_band) { /* a header band whose lines head groups of columns: a row per line */
+    /* a row per line: in a header band whose lines head groups of columns,
+     * and in a band of stacked entries (three lines or more, two columns or
+     * more with a short entry on every line) */
+    if (has_v) {
         double cuts[64];
         size_t ncut = 0, r;
         for (k = 1; k + 1 < nxs && ncut < 64; k++)
             if (!isrule[k]) cuts[ncut++] = xs[k];
-        for (r = 0; ncut && r < header_band; r++) {
+        for (r = 0; r < nrows; r++) {
             size_t first = (size_t)-1, cnt = 0, nr = 0, j;
             for (i = 0; i < nlines; i++)
                 if (lines_y[i] < rows[r].top && lines_y[i] > rows[r].bot) {
@@ -475,7 +478,36 @@ static int build_table(pdf_runs *R, size_t page, const cluster *cl, pdf_tablelis
                 }
             }
             /* in[0..nr) are now this band's runs (in is reordered, which is harmless) */
-            if (!phrase_crosses(R, in, nr, cuts, ncut, 0.8 * msize)) continue;
+            if (r < header_band) {
+                if (!ncut || !phrase_crosses(R, in, nr, cuts, ncut, 0.8 * msize)) continue;
+            } else {
+                size_t c, full = 0, ch = 0, numeric = 0;
+                if (cnt < 3) continue;
+                for (c = 0; c + 1 < nxs; c++) {
+                    size_t on = 0, cc = 0, q, dg = 0;
+                    for (j = 0; j < cnt; j++) {
+                        int hit = 0, d = 0;
+                        for (q = 0; q < nr; q++) {
+                            const pdf_run *u = &R->v[in[q]];
+                            double cx = (u->x0 + u->x1) / 2;
+                            if (cx >= xs[c] && cx < xs[c + 1] && fabs(yc(u) - lines_y[first + j]) <= 0.5 * msize) {
+                                size_t z;
+                                hit = 1, cc += u->n;
+                                for (z = 0; z < u->n; z++)
+                                    if (R->text.p[u->off + z] >= '0' && R->text.p[u->off + z] <= '9') d = 1;
+                            }
+                        }
+                        on += hit;
+                        dg += d;
+                    }
+                    if (on == cnt) {
+                        full++, ch += cc;
+                        if (dg * 2 >= cnt) numeric++;
+                    }
+                }
+                /* values (numbers) in one column at least: not lines of text or lists */
+                if (full < 2 || !numeric || ch > 15 * cnt * full) continue;
+            }
             memmove(rows + r + cnt, rows + r + 1, (nrows - r - 1) * sizeof *rows);
             {
                 double top = rows[r].top, bot = rows[r].bot;
@@ -489,7 +521,7 @@ static int build_table(pdf_runs *R, size_t page, const cluster *cl, pdf_tablelis
                 }
             }
             nrows += cnt - 1;
-            header_band += cnt - 1;
+            if (r < header_band) header_band += cnt - 1;
             r += cnt - 1;
         }
     }
@@ -617,10 +649,22 @@ static int build_table(pdf_runs *R, size_t page, const cluster *cl, pdf_tablelis
                 }
                 if (pass == 0)
                     for (r = 0; r + 1 < nrows; r++) {
-                        if (rows[r].sub) { /* header lines: a cell with text over or under an empty one */
-                            for (c = 0; c < ncols; c++)
-                                if (!cells[r * ncols + c].n != !cells[(r + 1) * ncols + c].n)
-                                    uf_join(uf, r * ncols + c, (r + 1) * ncols + c);
+                        if (rows[r].sub) { /* lines of one band: a column with one text in the band spans it */
+                            size_t e = r, rr;
+                            while (e + 1 < nrows && rows[e].sub) e++;
+                            for (c = 0; c < ncols; c++) {
+                                size_t nt = 0;
+                                int wide = 0;
+                                for (rr = r; rr <= e; rr++) {
+                                    size_t q = uf_find(uf, rr * ncols + c);
+                                    nt += cells[rr * ncols + c].n > 0;
+                                    if ((c > 0 && uf_find(uf, rr * ncols + c - 1) == q) || (c + 1 < ncols && uf_find(uf, rr * ncols + c + 1) == q))
+                                        wide = 1; /* part of a cell across columns */
+                                }
+                                if (nt == 1 && !wide)
+                                    for (rr = r; rr < e; rr++) uf_join(uf, rr * ncols + c, (rr + 1) * ncols + c);
+                            }
+                            r = e - 1; /* the band's last row: its bottom is handled next */
                             continue;
                         }
                         if (!rows[r].ruled) continue;

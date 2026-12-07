@@ -144,7 +144,8 @@ The PDF reader is built in (no PDFium or other library):
   images and figure-like form XObjects as pictures (`<!-- image -->`;
   text drawn on them is dropped, as in docling). Numbered one-line
   section titles (`4.1 Results`) keep their number; paragraphs after a
-  References or Bibliography heading become list items.
+  References or Bibliography heading become list items. A line ending in
+  leader dots and a page number (a contents entry) ends its paragraph.
 - **Tables**: tables drawn with rules are rebuilt from the lines and
   filled boxes on the page: full grids, booktabs-style tables (top,
   middle and bottom rules only) and shaded rows. Columns come from the
@@ -155,15 +156,19 @@ The PDF reader is built in (no PDFium or other library):
   are merged, across columns and across rows (a cell spanning rows, with
   the empty rows it reaches into kept); the band above the first inner
   rule is the header, cut into a row per line or at a shorter rule when
-  its text heads a group of columns. Rules that only edge a line of text
+  its text heads a group of columns. A band of stacked entries (three
+  lines or more, two columns or more with a short entry on every line,
+  numbers in one) is a row per line, and a column with a single text in
+  the band spans it. Rules that only edge a line of text
   (a highlight box) do not part rows. Right-to-left cell text is
   reordered.
   Rules around pictures, and grids of very short labels, are not taken
   as tables.
   Tables drawn without rules are found from the text alone: rows whose
   pieces keep to the same three or more columns (two columns when the
-  second holds short values, mostly numbers, beside labels, with a clear
-  gap between), and header lines
+  second holds short values, mostly numbers, beside labels, or short
+  words under a bold header row, with a clear gap between), and header
+  lines
   stacked above. A line with nothing in the first column, or indented
   there, continues the cell text of the row above (a row of numbers
   stays a row). Such a block is kept when its cells are short and mostly
@@ -173,7 +178,8 @@ The PDF reader is built in (no PDFium or other library):
   breaks). Author blocks, equations, side-by-side lists, chart labels,
   newspaper columns and the body text of a neighbouring page column stay
   text. Text drawn inside a figure is never a table; a bold first row is
-  the header.
+  the header. A row label spans the rows of values under it whose first
+  cell is empty.
 - **Form fields** (AcroForm widgets): text, choice, checkbox and radio
   fields with their values become docling's `field_region`/`field_item`
   groups. The key is the text beside the widget (left of a checkbox,
@@ -186,9 +192,9 @@ The PDF reader is built in (no PDFium or other library):
   item and the page sizes.
 
 Not done: OCR of scanned pages (a document without a text layer converts
-with a warning and no text), two-column tables of words drawn without
-rules, row spans in tables drawn without rules, annotations other than
-links and form fields.
+with a warning and no text), tables of contents as tables (docling's
+models make one; here each entry is a paragraph), annotations other
+than links and form fields.
 
 ## Output formats
 

@@ -1,0 +1,84 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> >>
+endobj
+4 0 obj
+<< /Length 2623 >>
+stream
+BT /F2 14 Tf 72 740 Td (Contents) Tj ET
+BT /F1 10 Tf 72 716 Td (1 Introduction . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 1) Tj ET
+BT /F1 10 Tf 86 702 Td (1.1 Scope of this report . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 2) Tj ET
+BT /F1 10 Tf 86 688 Td (1.2 How to read it . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 4) Tj ET
+BT /F1 10 Tf 72 674 Td (2 Field results . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 7) Tj ET
+BT /F1 10 Tf 86 660 Td (2.1 Yields by region . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . . 8) Tj ET
+BT /F1 10 Tf 72 626 Td (Sales by region, without rules; the region names the rows below it:) Tj ET
+BT /F2 10 Tf 72 604 Td (Region) Tj ET
+BT /F2 10 Tf 180 604 Td (Year) Tj ET
+BT /F2 10 Tf 260 604 Td (Units) Tj ET
+BT /F2 10 Tf 340 604 Td (Revenue) Tj ET
+BT /F1 10 Tf 72 589 Td (North) Tj ET
+BT /F1 10 Tf 180 589 Td (2023) Tj ET
+BT /F1 10 Tf 260 589 Td (120) Tj ET
+BT /F1 10 Tf 340 589 Td (4.8) Tj ET
+BT /F1 10 Tf 180 574 Td (2024) Tj ET
+BT /F1 10 Tf 260 574 Td (135) Tj ET
+BT /F1 10 Tf 340 574 Td (5.4) Tj ET
+BT /F1 10 Tf 72 559 Td (South) Tj ET
+BT /F1 10 Tf 180 559 Td (2023) Tj ET
+BT /F1 10 Tf 260 559 Td (98) Tj ET
+BT /F1 10 Tf 340 559 Td (3.9) Tj ET
+BT /F1 10 Tf 180 544 Td (2024) Tj ET
+BT /F1 10 Tf 260 544 Td (110) Tj ET
+BT /F1 10 Tf 340 544 Td (4.4) Tj ET
+BT /F1 10 Tf 72 529 Td (West) Tj ET
+BT /F1 10 Tf 180 529 Td (2024) Tj ET
+BT /F1 10 Tf 260 529 Td (87) Tj ET
+BT /F1 10 Tf 340 529 Td (3.5) Tj ET
+BT /F1 10 Tf 72 494 Td (Terms used in this report:) Tj ET
+BT /F2 10 Tf 72 472 Td (Term) Tj ET
+BT /F2 10 Tf 200 472 Td (Meaning) Tj ET
+BT /F1 10 Tf 72 458 Td (Plot) Tj ET
+BT /F1 10 Tf 200 458 Td (A marked area of a field) Tj ET
+BT /F1 10 Tf 72 444 Td (Yield) Tj ET
+BT /F1 10 Tf 200 444 Td (Harvest per hectare) Tj ET
+BT /F1 10 Tf 72 430 Td (Basin) Tj ET
+BT /F1 10 Tf 200 430 Td (Land drained by a river) Tj ET
+BT /F1 10 Tf 72 416 Td (Tillage) Tj ET
+BT /F1 10 Tf 200 416 Td (Preparing the soil) Tj ET
+BT /F1 10 Tf 72 382 Td (Without a bold header, pairs of words stay text:) Tj ET
+BT /F1 10 Tf 72 360 Td (Monday) Tj ET
+BT /F1 10 Tf 200 360 Td (Planting starts) Tj ET
+BT /F1 10 Tf 72 346 Td (Tuesday) Tj ET
+BT /F1 10 Tf 200 346 Td (Soil samples taken) Tj ET
+BT /F1 10 Tf 72 332 Td (Wednesday) Tj ET
+BT /F1 10 Tf 200 332 Td (Rest day) Tj ET
+BT /F1 10 Tf 72 318 Td (Thursday) Tj ET
+BT /F1 10 Tf 200 318 Td (Irrigation checked) Tj ET
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+6 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+xref
+0 7
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000251 00000 n 
+0000002926 00000 n 
+0000002996 00000 n 
+trailer
+<< /Size 7 /Root 1 0 R >>
+startxref
+3071
+%%EOF
