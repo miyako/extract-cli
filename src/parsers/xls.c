@@ -573,7 +573,7 @@ int ux_parse_xls(const uint8_t *data, size_t len, const ux_parse_opts *o, ux_doc
     ux_buf wb;
     xls_ctx x;
     uint32_t idx;
-    size_t pos, i, done = 0;
+    size_t pos = 0, i, done = 0;
     int rc;
     (void)o;
     if ((rc = ux_cfb_open(&cfb, data, len, err)) != 0) return rc;

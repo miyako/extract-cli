@@ -201,9 +201,17 @@ static int is_dir(const char *path)
 
 static void join_path(char *out, size_t cap, const char *dir, const char *name)
 {
-    size_t dl = strlen(dir);
-    if (dl && (dir[dl - 1] == '/' || dir[dl - 1] == '\\')) snprintf(out, cap, "%s%s", dir, name);
-    else snprintf(out, cap, "%s%c%s", dir, PATH_SEP, name);
+    size_t dl = strlen(dir), nl = strlen(name), total = 0;
+    int sep;
+    if (!cap) return;
+    sep = !dl || (dir[dl - 1] != '/' && dir[dl - 1] != '\\');
+    if (dl > cap - 1) dl = cap - 1;
+    memcpy(out + total, dir, dl);
+    total += dl;
+    if (sep && total < cap - 1) out[total++] = PATH_SEP;
+    if (total + nl > cap - 1) nl = cap - 1 - total;
+    memcpy(out + total, name, nl);
+    out[total + nl] = '\0';
 }
 
 /* Collect regular files below dir (sorted, hidden entries skipped). */
