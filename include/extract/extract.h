@@ -2,7 +2,7 @@
 #ifndef EXTRACT_H
 #define EXTRACT_H
 
-#define EXTRACT_VERSION "0.1.1"
+#define EXTRACT_VERSION "0.1.2"
 
 #include "arena.h"
 #include "buf.h"
