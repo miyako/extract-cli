@@ -56,12 +56,14 @@ expect_rc 0 "nested output dir" "$EXE" -o "$T/nested/child" "$C/crlf.txt"
 expect_rc 0 "existing output dir" "$EXE" -o "$T/nested/child" "$C/crlf.txt"
 printf 'not a directory\n' > "$T/not-a-dir"
 expect_rc 4 "output path is a file" "$EXE" -o "$T/not-a-dir" "$C/crlf.txt"
-expect_rc 4 "output parent is a file" "$EXE" -o "$T/not-a-dir/child" "$C/crlf.txt"
+blocked_child="$T/not-a-dir/child"
 if command -v cygpath >/dev/null 2>&1; then
+  blocked_child="$(cygpath -w "$T/not-a-dir")\\child"
   win_output=$(cygpath -w "$T/win/nested")
   expect_rc 0 "Windows absolute output dir" "$EXE" -o "$win_output" "$C/crlf.txt"
   [ -f "$T/win/nested/crlf.md" ] && ok || bad "Windows absolute output file"
 fi
+expect_rc 4 "output parent is a file" "$EXE" -o "$blocked_child" "$C/crlf.txt"
 
 # directory walking, --from filter, recursion
 mkdir -p "$T/tree/sub"
