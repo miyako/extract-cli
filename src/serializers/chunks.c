@@ -349,7 +349,7 @@ static int sem_add_piece(const ux_tok *tok, const ux_chunk_opts *opts,
                          size_t page, size_t char_start, size_t char_len,
                          ux_chunk_list *list, ux_err *err)
 {
-    size_t count;
+    size_t count = 0;
     int rc;
     rc = sem_candidate_count(tok, opts, s, separator, separator_len, text, len, &count, err);
     if (rc) return rc;

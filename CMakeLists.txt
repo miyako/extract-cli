@@ -91,6 +91,11 @@ if(EXTRACT_USE_LLAMA_CPP)
   )
   FetchContent_MakeAvailable(llama_cpp)
   set_property(TARGET llama PROPERTY UNITY_BUILD OFF)
+  # Treat upstream public headers as system headers in consuming targets.
+  set_property(TARGET ggml-base APPEND PROPERTY INTERFACE_SYSTEM_INCLUDE_DIRECTORIES
+    "$<TARGET_PROPERTY:ggml-base,INTERFACE_INCLUDE_DIRECTORIES>")
+  set_property(TARGET llama APPEND PROPERTY INTERFACE_SYSTEM_INCLUDE_DIRECTORIES
+    "$<TARGET_PROPERTY:llama,INTERFACE_INCLUDE_DIRECTORIES>")
 
   target_sources(extractcore PRIVATE src/tokenizer/tokenizer_llama.cpp)
   target_compile_definitions(extractcore PRIVATE EXTRACT_USE_LLAMA_CPP=1)
