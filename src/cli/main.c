@@ -298,7 +298,8 @@ static int mkdirs(const char *path)
         if (tmp[i] == '/' || tmp[i] == '\\' || tmp[i] == '\0') {
             char c = tmp[i];
             tmp[i] = '\0';
-            if (!is_dir(tmp) && ux_mkdir(tmp) != 0 && errno != EEXIST) return -1;
+            if (!(tmp[0] && tmp[1] == ':' && tmp[2] == '\0') &&
+                !is_dir(tmp) && ux_mkdir(tmp) != 0 && errno != EEXIST) return -1;
             tmp[i] = c;
         }
     }
