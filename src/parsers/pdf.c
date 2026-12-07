@@ -1670,7 +1670,7 @@ static int ut_make(layout *L, size_t page, const size_t *ix, const ut_row *rows,
     pdf_table t;
     ux_buf_init(&tmp);
     for (r = s; r < e; r++) nmain += !cont[r - s];
-    if (nmain < 2 || ncols < 3) return 0;
+    if (nmain < 2 || ncols < 2) return 0;
     col = (int *)malloc((rows[e - 1].b - base + 1) * sizeof *col);
     rowmap = (size_t *)malloc((e - s) * sizeof *rowmap);
     coff = (size_t *)calloc(nmain * ncols, sizeof *coff);
@@ -1732,7 +1732,25 @@ static int ut_make(layout *L, size_t page, const size_t *ix, const ut_row *rows,
     for (c = ncols; c > 0 && (drop[c - 1] || cch[c - 1] > 30); c--) drop[c - 1] = 1;
     for (c = 0; c < ncols; c++)
         if (!drop[c]) keep[nkeep++] = c;
-    if (nkeep < 3) goto out;
+    if (nkeep < 3 && (nkeep < 2 || ncols != 2)) goto out;
+    if (nkeep == 2) { /* two columns: labels and short values, mostly numbers, a clear gutter between */
+        size_t nb = 0, num = 0, lab = 0, ch0 = 0, ch1 = 0, paren = 0;
+        double gap = cols[1][0] - cols[0][1];
+        if (nmain < 3 || gap < 1.5 * body_size(L)) goto out;
+        for (r = 1; r < nmain; r++) {
+            size_t q0 = r * ncols, q1 = r * ncols + 1, z;
+            const char *v = tmp.p + coff[q1];
+            if (!clen[q0] || !clen[q1]) goto out;
+            nb++;
+            ch0 += clen[q0];
+            ch1 += clen[q1];
+            for (z = 0; z < clen[q1] && !(v[z] >= '0' && v[z] <= '9'); z++) ;
+            num += z < clen[q1];
+            lab += cell_has_letter(tmp.p + coff[q0], clen[q0]);
+            paren += v[0] == '(' && v[clen[q1] - 1] == ')'; /* equation numbers */
+        }
+        if (num * 10 < nb * 8 || lab * 10 < nb * 8 || paren * 2 >= nb || ch0 > 25 * nb || ch1 > 15 * nb) goto out;
+    }
     /* rows: those left with no cell go (lines of the dropped columns) */
     for (r = 0; r < nmain; r++) {
         size_t f = 0;

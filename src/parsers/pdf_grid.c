@@ -72,6 +72,8 @@ static void uf_join(size_t *p, size_t a, size_t b)
 
 typedef struct {
     double top, bot; /* y range, top > bot */
+    int    ruled;    /* the bottom is a rule (not a cut between lines) */
+    int    sub;      /* the bottom is a cut between header lines of one band */
 } band;
 
 typedef struct {
@@ -149,11 +151,38 @@ typedef struct {
 } cluster;
 
 /* one candidate: build and validate the table, then take its runs */
+/* Does a phrase (runs of one line less than gap apart) among runs ix[0..n)
+ * cross one of the cuts? */
+static int phrase_crosses(const pdf_runs *R, const size_t *ix, size_t n, const double *cuts, size_t ncuts, double gap)
+{
+    size_t a, b, k;
+    for (a = 0; a < n; a++) {
+        const pdf_run *ra = &R->v[ix[a]];
+        double lo = ra->x0, hi = ra->x1;
+        int grew = 1;
+        while (grew) {
+            grew = 0;
+            for (b = 0; b < n; b++) {
+                const pdf_run *rb = &R->v[ix[b]];
+                if (fabs(yc(rb) - yc(ra)) > 0.5 * ra->size) continue;
+                if (rb->x0 > hi + gap || rb->x1 < lo - gap || (rb->x0 >= lo && rb->x1 <= hi)) continue;
+                if (rb->x0 < lo) lo = rb->x0;
+                if (rb->x1 > hi) hi = rb->x1;
+                grew = 1;
+            }
+        }
+        for (k = 0; k < ncuts; k++)
+            if (cuts[k] > lo && cuts[k] < hi) return 1;
+    }
+    return 0;
+}
+
 static int build_table(pdf_runs *R, size_t page, const cluster *cl, pdf_tablelist *out)
 {
     double x0 = 1e30, y0 = 1e30, x1 = -1e30, y1 = -1e30, w, msize;
     size_t i, k, nin = 0, nrows = 0, ncols, *in = NULL, nlines = 0;
-    double *lines_y = NULL, *seps = NULL, *xs = NULL, *sizes = NULL;
+    double *lines_y = NULL, (*seps)[3] = NULL, *xs = NULL, *sizes = NULL;
+    unsigned char *isrule = NULL;
     band *rows = NULL;
     size_t nseps = 0, nxs = 0, header_band = 0, nbands;
     sizev *cells = NULL;
@@ -208,44 +237,118 @@ static int build_table(pdf_runs *R, size_t page, const cluster *cl, pdf_tablelis
         double y = yc(&R->v[in[i]]);
         if (!nlines || fabs(lines_y[nlines - 1] - y) > 0.5 * msize) lines_y[nlines++] = y;
     }
-    /* bands between the rules that span most of the table */
-    seps = (double *)malloc((cl->nh + 2) * sizeof *seps);
+    /* bands between the rules that span most of the table; in a ruled
+     * table also a shorter rule from one vertical rule to another (under a
+     * header that spans columns): seps[k][1] is 1 for those */
+    seps = (double(*)[3])malloc((cl->nh + 2) * sizeof *seps);
     if (!seps) { rc = -1; goto out; }
-    seps[nseps++] = y1 + 1;
-    for (i = 0; i < cl->nh; i++)
-        if (cl->h[i].a1 - cl->h[i].a0 >= 0.5 * w && cl->h[i].c > y0 + 1 && cl->h[i].c < y1 - 1) seps[nseps++] = cl->h[i].c;
-    seps[nseps++] = y0 - 1;
-    qsort(seps, nseps, sizeof *seps, cmp_dbl);
+    seps[nseps][0] = y1 + 1, seps[nseps][2] = w, seps[nseps++][1] = 0;
+    for (i = 0; i < cl->nh; i++) {
+        const seg *h = &cl->h[i];
+        int part = 0;
+        double cov = 0;
+        if (h->c <= y0 + 1 || h->c >= y1 - 1) continue;
+        for (k = 0; k < cl->nh; k++) /* pieces of one line between cells */
+            if (fabs(cl->h[k].c - h->c) <= 1.5) cov += cl->h[k].a1 - cl->h[k].a0;
+        if (cov < 0.95 * w && (has_v || cov < 0.5 * w)) { /* short of the edges */
+            int ends = 0;
+            if (!has_v || h->a1 - h->a0 < 0.05 * w) continue;
+            for (k = 0; k < cl->nv; k++) { /* both ends on a vertical rule (or the edge) */
+                const seg *v = &cl->v[k];
+                if (v->a0 > h->c + 2 || v->a1 < h->c - 2) continue;
+                if (fabs(v->c - h->a0) <= 2) ends |= 1;
+                if (fabs(v->c - h->a1) <= 2) ends |= 2;
+            }
+            if (fabs(h->a0 - x0) <= 2) ends |= 1;
+            if (fabs(h->a1 - x1) <= 2) ends |= 2;
+            if (ends != 3) {
+                if (cov < 0.5 * w) continue;
+            } else part = 1;
+        }
+        if (!part) /* on the edge of a text line: a box behind the text, no row's rule (2) */
+            for (k = 0; k < nin; k++) {
+                const pdf_run *r = &R->v[in[k]];
+                double cx = (r->x0 + r->x1) / 2;
+                if (cx > h->a0 && cx < h->a1 && (fabs(r->y0 - h->c) < 0.05 || fabs(r->y1 - h->c) < 0.05)) {
+                    part = 2;
+                    break;
+                }
+            }
+        for (k = 1; k < nseps; k++)
+            if (fabs(seps[k][0] - h->c) <= 1.5) break;
+        if (k < nseps) { /* the same line drawn in pieces */
+            if (part == 0) seps[k][1] = 0;
+            else if (part == 2 && seps[k][1] == 1) seps[k][1] = 2;
+            continue;
+        }
+        seps[nseps][0] = h->c, seps[nseps][2] = cov, seps[nseps++][1] = part;
+    }
+    seps[nseps][0] = y0 - 1, seps[nseps][2] = w, seps[nseps++][1] = 0;
+    qsort(seps, nseps, sizeof *seps, cmp_dbl); /* by y (pairs sort by their first double) */
     for (i = 0; i < nseps / 2; i++) { /* top first */
-        double t = seps[i];
-        seps[i] = seps[nseps - 1 - i];
-        seps[nseps - 1 - i] = t;
+        double tmp[3];
+        memcpy(tmp, seps[i], sizeof tmp);
+        memcpy(seps[i], seps[nseps - 1 - i], sizeof tmp);
+        memcpy(seps[nseps - 1 - i], tmp, sizeof tmp);
+    }
+    { /* short rules count in the header band only (below, they are a nested table's) */
+        size_t kf, o = 1;
+        for (kf = 1; kf + 1 < nseps; kf++)
+            if (seps[kf][1] != 1 && nlines && seps[kf][0] < lines_y[0]) break;
+        for (i = 1; i < nseps; i++) {
+            if (i > kf && seps[i][1] == 1) { /* across most of the table: a row's rule all the same */
+                if (seps[i][2] < 0.5 * w) continue;
+                seps[i][1] = 0;
+            }
+            memmove(seps[o++], seps[i], sizeof seps[i]);
+        }
+        nseps = o;
     }
     nbands = nseps - 1;
-    rows = (band *)malloc((nlines + nbands + 1) * sizeof *rows);
+    for (i = 1; i + 1 < nseps; i++) nbands -= seps[i][1] == 1; /* a split band is still one band */
+    rows = (band *)malloc((nlines + nseps + 1) * sizeof *rows);
     if (!rows) { rc = -1; goto out; }
     {
         size_t filled = 0;
+        int in_head = 0;
         for (k = 0; k + 1 < nseps; k++) {
-            double top = seps[k], bot = seps[k + 1];
+            double top = seps[k][0], bot = seps[k + 1][0];
             size_t first = (size_t)-1, cnt = 0;
             for (i = 0; i < nlines; i++)
                 if (lines_y[i] < top && lines_y[i] > bot) {
                     if (first == (size_t)-1) first = i;
                     cnt++;
                 }
-            if (!cnt) continue;
+            if (!cnt) {
+                /* in a ruled table, a row a cell above may span (dropped when none does) */
+                if (has_v && filled) {
+                    rows[nrows].top = top;
+                    rows[nrows].bot = bot;
+                    rows[nrows].ruled = k + 2 < nseps && seps[k + 1][1] != 2;
+                    rows[nrows].sub = 0;
+                    nrows++;
+                    if (in_head) header_band++;
+                }
+                if (seps[k + 1][1] != 1) in_head = 0;
+                continue;
+            }
             if ((has_v && cnt <= 3) || (has_v && nbands >= 3 && cnt <= 10) || (filled == 0 && nbands >= 2 && cnt <= 4 && k + 2 < nseps)) {
                 rows[nrows].top = top;
                 rows[nrows].bot = bot;
+                rows[nrows].ruled = k + 2 < nseps && seps[k + 1][1] != 2;
+                rows[nrows].sub = 0;
                 nrows++;
-                if (filled == 0 && nbands >= 2) header_band = 1;
+                /* the first band is the header, all its parts */
+                if ((filled == 0 || in_head) && nbands >= 2) header_band++, in_head = seps[k + 1][1] == 1;
             } else {
                 for (i = first; i < first + cnt; i++) { /* one row per line, cut halfway */
                     rows[nrows].top = i == first ? top : (lines_y[i - 1] + lines_y[i]) / 2;
                     rows[nrows].bot = i + 1 == first + cnt ? bot : (lines_y[i] + lines_y[i + 1]) / 2;
+                    rows[nrows].ruled = i + 1 == first + cnt && k + 2 < nseps && seps[k + 1][1] != 2;
+                    rows[nrows].sub = 0;
                     nrows++;
                 }
+                in_head = 0;
             }
             filled++;
         }
@@ -253,7 +356,8 @@ static int build_table(pdf_runs *R, size_t page, const cluster *cl, pdf_tablelis
     if (nrows < 2) goto out;
     /* columns */
     xs = (double *)malloc((cl->nv + nin * 2 + 2) * sizeof *xs);
-    if (!xs) { rc = -1; goto out; }
+    isrule = (unsigned char *)calloc(cl->nv + nin * 2 + 2, 1);
+    if (!xs || !isrule) { rc = -1; goto out; }
     xs[nxs++] = x0 - 1;
     if (has_v) {
         double *vx = (double *)malloc((cl->nv + 1) * sizeof *vx);
@@ -263,12 +367,70 @@ static int build_table(pdf_runs *R, size_t page, const cluster *cl, pdf_tablelis
             if (cl->v[i].c > x0 + 2 && cl->v[i].c < x1 - 2) vx[nvx++] = cl->v[i].c;
         qsort(vx, nvx, sizeof *vx, cmp_dbl);
         for (i = 0; i < nvx; i++)
-            if (vx[i] - xs[nxs - 1] > 2) xs[nxs++] = vx[i];
+            if (vx[i] - xs[nxs - 1] > 2) isrule[nxs] = 1, xs[nxs++] = vx[i];
         free(vx);
+        xs[nxs++] = x1 + 1;
+        /* within a ruled column, gutters that no body text crosses (the
+         * rules part groups of columns), each column filled in half the
+         * body rows or more */
+        if (nrows >= header_band + 2) {
+            double (*iv)[2] = (double(*)[2])malloc((nin + 1) * sizeof *iv);
+            double *nx = (double *)malloc((cl->nv + nin * 2 + 2) * sizeof *nx);
+            unsigned char *nr = (unsigned char *)calloc(cl->nv + nin * 2 + 2, 1);
+            size_t g, nn = 0, nbody = nrows - header_band;
+            unsigned char *seen = (unsigned char *)malloc(nrows + 1);
+            if (!iv || !nx || !nr || !seen) {
+                free(iv), free(nx), free(nr), free(seen);
+                rc = -1;
+                goto out;
+            }
+            for (g = 0; g + 1 < nxs; g++) {
+                size_t niv = 0, ncut = 0, j;
+                double cut[64], end = -1e30;
+                int okc = 1;
+                nx[nn] = xs[g], nr[nn++] = isrule[g];
+                for (i = 0; i < nin; i++) {
+                    const pdf_run *r = &R->v[in[i]];
+                    double cx = (r->x0 + r->x1) / 2;
+                    if (yc(r) > rows[header_band].top || cx < xs[g] || cx >= xs[g + 1]) continue;
+                    iv[niv][0] = r->x0;
+                    iv[niv][1] = r->x1;
+                    niv++;
+                }
+                qsort(iv, niv, sizeof *iv, cmp_dbl);
+                for (i = 0; i < niv && ncut < 64; i++) {
+                    if (end > -1e29 && iv[i][0] - end >= 0.8 * msize) cut[ncut++] = (end + iv[i][0]) / 2;
+                    if (iv[i][1] > end) end = iv[i][1];
+                }
+                for (j = 0; j <= ncut && ncut && okc; j++) { /* each part filled in half the body rows */
+                    double lo = j ? cut[j - 1] : xs[g], hi = j < ncut ? cut[j] : xs[g + 1];
+                    size_t filled = 0, rr, chars = 0;
+                    memset(seen, 0, nrows);
+                    for (i = 0; i < nin; i++) {
+                        const pdf_run *r = &R->v[in[i]];
+                        double cx = (r->x0 + r->x1) / 2, y = yc(r);
+                        if (cx < lo || cx >= hi) continue;
+                        for (rr = header_band; rr < nrows; rr++)
+                            if (y <= rows[rr].top && y > rows[rr].bot) seen[rr] = 1, chars += r->n;
+                    }
+                    for (rr = header_band; rr < nrows; rr++) filled += seen[rr];
+                    /* short entries (numbers, codes), not text */
+                    if (filled * 2 < nbody || filled < 2 || chars > 15 * filled) okc = 0;
+                }
+                if (okc)
+                    for (j = 0; j < ncut; j++) nx[nn] = cut[j], nr[nn++] = 0;
+            }
+            nx[nn] = xs[nxs - 1], nr[nn++] = 0;
+            memcpy(xs, nx, nn * sizeof *xs);
+            memcpy(isrule, nr, nn);
+            nxs = nn;
+            free(iv), free(nx), free(nr), free(seen);
+        }
+        nxs--; /* the right edge is added below */
     } else {
         /* gutters no body text crosses */
         double (*iv)[2] = (double(*)[2])malloc(nin * sizeof *iv);
-        size_t niv = 0, body_from = header_band ? 1 : 0;
+        size_t niv = 0, body_from = header_band;
         if (!iv) { rc = -1; goto out; }
         for (i = 0; i < nin; i++) {
             const pdf_run *r = &R->v[in[i]];
@@ -291,6 +453,46 @@ static int build_table(pdf_runs *R, size_t page, const cluster *cl, pdf_tablelis
     xs[nxs++] = x1 + 1;
     ncols = nxs - 1;
     if (ncols < 2 || ncols > 64 || nrows > 2000) goto out;
+    if (has_v && header_band) { /* a header band whose lines head groups of columns: a row per line */
+        double cuts[64];
+        size_t ncut = 0, r;
+        for (k = 1; k + 1 < nxs && ncut < 64; k++)
+            if (!isrule[k]) cuts[ncut++] = xs[k];
+        for (r = 0; ncut && r < header_band; r++) {
+            size_t first = (size_t)-1, cnt = 0, nr = 0, j;
+            for (i = 0; i < nlines; i++)
+                if (lines_y[i] < rows[r].top && lines_y[i] > rows[r].bot) {
+                    if (first == (size_t)-1) first = i;
+                    cnt++;
+                }
+            if (cnt < 2) continue;
+            for (i = 0; i < nin; i++) {
+                double y = yc(&R->v[in[i]]);
+                if (y <= rows[r].top && y > rows[r].bot) {
+                    size_t tmp = in[nr];
+                    in[nr++] = in[i];
+                    in[i] = tmp;
+                }
+            }
+            /* in[0..nr) are now this band's runs (in is reordered, which is harmless) */
+            if (!phrase_crosses(R, in, nr, cuts, ncut, 0.8 * msize)) continue;
+            memmove(rows + r + cnt, rows + r + 1, (nrows - r - 1) * sizeof *rows);
+            {
+                double top = rows[r].top, bot = rows[r].bot;
+                int ruled = rows[r].ruled;
+                for (j = 0; j < cnt; j++) {
+                    band *bd = &rows[r + j];
+                    bd->top = j == 0 ? top : (lines_y[first + j - 1] + lines_y[first + j]) / 2;
+                    bd->bot = j + 1 == cnt ? bot : (lines_y[first + j] + lines_y[first + j + 1]) / 2;
+                    bd->ruled = j + 1 == cnt ? ruled : 0;
+                    bd->sub = j + 1 < cnt;
+                }
+            }
+            nrows += cnt - 1;
+            header_band += cnt - 1;
+            r += cnt - 1;
+        }
+    }
     /* runs to cells */
     cells = (sizev *)calloc(nrows * ncols, sizeof *cells);
     row_of = (size_t *)malloc(nin * sizeof *row_of);
@@ -318,7 +520,7 @@ static int build_table(pdf_runs *R, size_t page, const cluster *cl, pdf_tablelis
     }
     /* validate */
     {
-        size_t good = 0, filled = 0, chars = 0, r, c;
+        size_t good = 0, filled = 0, chars = 0, r, c, nfull = 0;
         for (r = 0; r < nrows; r++) {
             size_t f = 0;
             for (c = 0; c < ncols; c++)
@@ -329,11 +531,12 @@ static int build_table(pdf_runs *R, size_t page, const cluster *cl, pdf_tablelis
                 }
             filled += f;
             if (f >= 2) good++;
+            if (f) nfull++;
         }
-        if (good < 2 || good * 2 < nrows) goto out;
+        if (good < 2 || good * 2 < nfull) goto out;
         if (!has_v && chars > 40 * filled) goto out; /* running text, not cells */
-        if (!has_v && filled * 3 < nrows * ncols) goto out;
-        if (filled * 4 < nrows * ncols) goto out; /* a drawing with a few labels */
+        if (!has_v && filled * 3 < nfull * ncols) goto out;
+        if (filled * 4 < nfull * ncols) goto out; /* a drawing with a few labels */
         if (chars * 2 < filled * 5) { /* one or two letters a cell: a diagram, unless numbers */
             size_t q, digits = 0;
             for (q = 0; q < nin; q++) {
@@ -366,42 +569,153 @@ static int build_table(pdf_runs *R, size_t page, const cluster *cl, pdf_tablelis
             rc = -1;
             goto out;
         }
-        for (r = 0; r < nrows; r++) {
-            size_t c0 = 0;
-            while (c0 < ncols) {
-                size_t c1 = c0;
-                if (has_v) /* no vertical rule anywhere in the row at the next boundary: one cell */
-                    while (c1 + 1 < ncols) {
-                        double bx = xs[c1 + 1];
+        if (has_v) { /* merged cells: slots with no rule between them */
+            size_t ns = nrows * ncols, pass, c;
+            size_t *uf = (size_t *)malloc(ns * 5 * sizeof *uf), *bx;
+            if (!uf) {
+                free(t.off);
+                free(t.len);
+                free(mg);
+                rc = -1;
+                goto out;
+            }
+            bx = uf + ns; /* per root: r0, r1, c0, c1 */
+            for (pass = 0; pass < 2; pass++) { /* without row spans when one is not a rectangle */
+                int rect = 1;
+                for (i = 0; i < ns; i++) uf[i] = i;
+                for (r = 0; r < nrows; r++)
+                    for (c = 0; c + 1 < ncols; c++) { /* no vertical rule at the boundary in this row */
+                        double gx = xs[c + 1];
                         size_t q;
                         int ruled = 0;
                         for (q = 0; q < cl->nv && !ruled; q++)
-                            if (fabs(cl->v[q].c - bx) <= 2 && cl->v[q].a1 > rows[r].bot + 1 && cl->v[q].a0 < rows[r].top - 1) ruled = 1;
-                        if (ruled) break;
-                        c1++;
+                            if (fabs(cl->v[q].c - gx) <= 2 && cl->v[q].a1 > rows[r].bot + 1 && cl->v[q].a0 < rows[r].top - 1) ruled = 1;
+                        if (isrule[c + 1] && !ruled) uf_join(uf, r * ncols + c, r * ncols + c + 1);
                     }
-                {
-                    size_t start = out->text.n, cc;
-                    for (cc = c0; cc <= c1; cc++) {
-                        sizev *cv = &cells[r * ncols + cc];
-                        if (!cv->n) continue;
-                        if (out->text.n > start) ux_buf_putc(&out->text, ' ');
-                        cell_text(&out->text, R, cv->v, cv->n);
+                for (r = 0; r < nrows; r++) { /* a header over a group of gutter-cut columns spans the group */
+                    size_t g0 = 0, g1;
+                    while (g0 < ncols) {
+                        double cuts[64];
+                        size_t ncut = 0, nr = 0, cc, q;
+                        for (g1 = g0 + 1; g1 < ncols && !isrule[g1]; g1++)
+                            if (ncut < 64) cuts[ncut++] = xs[g1];
+                        if (ncut && r < header_band) {
+                            size_t *tmp = (size_t *)malloc((nin + 1) * sizeof *tmp);
+                            if (!tmp) {
+                                free(uf), free(t.off), free(t.len), free(mg);
+                                rc = -1;
+                                goto out;
+                            }
+                            for (cc = g0; cc < g1; cc++)
+                                for (q = 0; q < cells[r * ncols + cc].n; q++) tmp[nr++] = cells[r * ncols + cc].v[q];
+                            if (phrase_crosses(R, tmp, nr, cuts, ncut, 0.8 * msize))
+                                for (cc = g0; cc + 1 < g1; cc++) uf_join(uf, r * ncols + cc, r * ncols + cc + 1);
+                            free(tmp);
+                        }
+                        g0 = g1;
                     }
-                    for (cc = c0; cc <= c1; cc++) {
-                        t.off[r * ncols + cc] = start;
-                        t.len[r * ncols + cc] = out->text.n - start;
+                }
+                if (pass == 0)
+                    for (r = 0; r + 1 < nrows; r++) {
+                        if (rows[r].sub) { /* header lines: a cell with text over or under an empty one */
+                            for (c = 0; c < ncols; c++)
+                                if (!cells[r * ncols + c].n != !cells[(r + 1) * ncols + c].n)
+                                    uf_join(uf, r * ncols + c, (r + 1) * ncols + c);
+                            continue;
+                        }
+                        if (!rows[r].ruled) continue;
+                        for (c = 0; c < ncols; c++) { /* no horizontal rule under this column */
+                            double mx = (fmax(xs[c], x0) + fmin(xs[c + 1], x1)) / 2, by = rows[r].bot;
+                            size_t q;
+                            int ruled = 0;
+                            for (q = 0; q < cl->nh && !ruled; q++)
+                                if (fabs(cl->h[q].c - by) <= 2 && cl->h[q].a0 < mx && cl->h[q].a1 > mx) ruled = 1;
+                            /* a spanning cell has its text in one slot (two texts are two cells
+                             * with a rule missing) */
+                            if (!ruled)
+                                uf_join(uf, r * ncols + c, (r + 1) * ncols + c);
+                        }
                     }
-                    if (c1 > c0) {
-                        mg[nmg].r0 = mg[nmg].r1 = r;
+                for (i = 0; i < ns; i++) uf[i] = uf_find(uf, i);
+                for (i = 0; i < ns; i++) { /* roots come first in reading order */
+                    size_t q = uf[i], rr = i / ncols, cc = i % ncols;
+                    if (q == i) {
+                        bx[q * 4] = bx[q * 4 + 1] = rr;
+                        bx[q * 4 + 2] = bx[q * 4 + 3] = cc;
+                        continue;
+                    }
+                    if (rr > bx[q * 4 + 1]) bx[q * 4 + 1] = rr;
+                    if (cc < bx[q * 4 + 2]) bx[q * 4 + 2] = cc;
+                    if (cc > bx[q * 4 + 3]) bx[q * 4 + 3] = cc;
+                }
+                for (i = 0; i < ns && rect; i++) { /* each merged cell a rectangle */
+                    size_t q = uf[i], rr = i / ncols, cc = i % ncols;
+                    if (rr < bx[q * 4] || rr > bx[q * 4 + 1] || cc < bx[q * 4 + 2] || cc > bx[q * 4 + 3]) rect = 0;
+                }
+                if (rect) { /* every slot of a root's box is the root's */
+                    for (i = 0; i < ns && rect; i++) {
+                        size_t q = uf[i];
+                        if (q != i) continue;
+                        for (r = bx[q * 4]; r <= bx[q * 4 + 1] && rect; r++)
+                            for (c = bx[q * 4 + 2]; c <= bx[q * 4 + 3]; c++)
+                                if (uf[r * ncols + c] != q) { rect = 0; break; }
+                    }
+                }
+                if (rect) break;
+            }
+            { /* rows without text go, unless a cell spans into them */
+                size_t *newr = (size_t *)malloc((nrows + 1) * sizeof *newr), kept = 0, hk = 0;
+                if (!newr) {
+                    free(uf), free(t.off), free(t.len), free(mg);
+                    rc = -1;
+                    goto out;
+                }
+                for (r = 0; r < nrows; r++) {
+                    int keep = 0;
+                    for (c = 0; c < ncols && !keep; c++) {
+                        size_t q = uf[r * ncols + c];
+                        if (cells[r * ncols + c].n || bx[q * 4] < bx[q * 4 + 1]) keep = 1;
+                    }
+                    newr[r] = keep ? kept++ : (size_t)-1;
+                    if (keep && r < header_band) hk++;
+                }
+                t.rows = kept;
+                t.header_rows = hk;
+                for (i = 0; i < ns; i++) {
+                    size_t r0, r1, c0, c1, start;
+                    if (uf[i] != i || newr[i / ncols] == (size_t)-1) continue;
+                    r0 = bx[i * 4], r1 = bx[i * 4 + 1], c0 = bx[i * 4 + 2], c1 = bx[i * 4 + 3];
+                    start = out->text.n;
+                    for (r = r0; r <= r1; r++) /* row by row, left to right */
+                        for (c = c0; c <= c1; c++) {
+                            sizev *cv = &cells[r * ncols + c];
+                            if (!cv->n) continue;
+                            if (out->text.n > start) ux_buf_putc(&out->text, ' ');
+                            cell_text(&out->text, R, cv->v, cv->n);
+                        }
+                    for (r = r0; r <= r1; r++) /* a cell spanning rows keeps them all */
+                        for (c = c0; c <= c1; c++) {
+                            t.off[newr[r] * ncols + c] = start;
+                            t.len[newr[r] * ncols + c] = out->text.n - start;
+                        }
+                    if (r1 > r0 || c1 > c0) {
+                        mg[nmg].r0 = newr[r0];
+                        mg[nmg].r1 = newr[r1];
                         mg[nmg].c0 = c0;
                         mg[nmg].c1 = c1;
                         nmg++;
                     }
                 }
-                c0 = c1 + 1;
+                free(newr);
             }
-        }
+            free(uf);
+        } else
+            for (i = 0; i < nrows * ncols; i++) {
+                sizev *cv = &cells[i];
+                t.off[i] = out->text.n;
+                if (cv->n) cell_text(&out->text, R, cv->v, cv->n);
+                t.len[i] = out->text.n - t.off[i];
+            }
         t.merges = mg;
         t.n_merges = nmg;
         /* the table's box covers its rules and its text */
@@ -443,6 +757,7 @@ out:
     free(lines_y);
     free(seps);
     free(xs);
+    free(isrule);
     free(rows);
     free(row_of);
     free(col_of);

@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="UTF-8">
+<title>spans</title>
+<style>
+body{font-family:system-ui,sans-serif;max-width:52rem;margin:2rem auto;padding:0 1rem;line-height:1.5}
+table{border-collapse:collapse}th,td{border:1px solid #999;padding:.25rem .5rem;text-align:left}
+pre{background:#f4f4f4;padding:.75rem;overflow:auto}
+</style>
+</head>
+<body>
+<article>
+<h2>Spans and two columns</h2>
+<p>A ruled table whose header spans rows and columns:</p>
+<table>
+<thead>
+<tr><th rowspan="2">Model</th><th rowspan="2">Size</th><th colspan="3">Accuracy</th></tr>
+<tr><th>simple</th><th>complex</th><th>all</th></tr>
+</thead>
+<tbody>
+<tr><td rowspan="2">Group A</td><td>small</td><td>0.91</td><td>0.83</td><td>0.88</td></tr>
+<tr><td>large</td><td>0.94</td><td>0.86</td><td>0.90</td></tr>
+<tr><td rowspan="2">Group B</td><td>small</td><td>0.89</td><td>0.80</td><td>0.85</td></tr>
+<tr><td>large</td><td>0.92</td><td>0.84</td><td>0.89</td></tr>
+</tbody>
+</table>
+<p>The groups span two rows each.</p>
+<p>A two-column table without rules:</p>
+<table>
+<thead>
+<tr><th>Property</th><th>Value</th></tr>
+</thead>
+<tbody>
+<tr><td>Width</td><td>120 mm</td></tr>
+<tr><td>Height</td><td>80 mm</td></tr>
+<tr><td>Weight</td><td>1.2 kg</td></tr>
+<tr><td>Supply voltage</td><td>230 V</td></tr>
+<tr><td>Power</td><td>45 W</td></tr>
+</tbody>
+</table>
+<p>Equations are not tables:</p>
+<p>E = m c2 F = m a p = m v</p>
+<p>Nor is a short list of names with notes:</p>
+<p>Alice Bob Carol</p>
+<p>arrives Monday leaves early brings the maps</p>
+<p>(1) (2) (3)</p>
+</article>
+</body>
+</html>

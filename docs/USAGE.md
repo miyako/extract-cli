@@ -149,13 +149,21 @@ The PDF reader is built in (no PDFium or other library):
   filled boxes on the page: full grids, booktabs-style tables (top,
   middle and bottom rules only) and shaded rows. Columns come from the
   vertical rules or, without them, from the gaps between the cell texts;
-  rows from the horizontal rules or the text lines. Cells spanning
-  columns that no rule separates are merged, the rows above the first
-  inner rule are the header, and right-to-left cell text is reordered.
+  rows from the horizontal rules or the text lines. Inside a ruled
+  column, gaps that no body text crosses split it further (vertical
+  rules that only part groups of columns). Cells that no rule separates
+  are merged, across columns and across rows (a cell spanning rows, with
+  the empty rows it reaches into kept); the band above the first inner
+  rule is the header, cut into a row per line or at a shorter rule when
+  its text heads a group of columns. Rules that only edge a line of text
+  (a highlight box) do not part rows. Right-to-left cell text is
+  reordered.
   Rules around pictures, and grids of very short labels, are not taken
   as tables.
   Tables drawn without rules are found from the text alone: rows whose
-  pieces keep to the same three or more columns, and header lines
+  pieces keep to the same three or more columns (two columns when the
+  second holds short values, mostly numbers, beside labels, with a clear
+  gap between), and header lines
   stacked above. A line with nothing in the first column, or indented
   there, continues the cell text of the row above (a row of numbers
   stays a row). Such a block is kept when its cells are short and mostly
@@ -178,14 +186,15 @@ The PDF reader is built in (no PDFium or other library):
   item and the page sizes.
 
 Not done: OCR of scanned pages (a document without a text layer converts
-with a warning and no text), two-column tables drawn without rules,
-row spans, annotations other than links and form fields.
+with a warning and no text), two-column tables of words drawn without
+rules, row spans in tables drawn without rules, annotations other than
+links and form fields.
 
 ## Output formats
 
 - **md** — docling's Markdown: title `#`, section header level *k* as
-  *k*+1 `#`s, lists indented 4 spaces per level, GitHub tables (header +
-  2 minimum width, numeric columns right-aligned, `|` written as
+  *k*+1 `#`s, lists indented 4 spaces per level, GitHub tables (stacked
+  header rows joined per column with ` - `, header + 2 minimum width, numeric columns right-aligned, `|` written as
   `&#124;`), `_` escaped as `\_` and `& < >` as entities outside code,
   line breaks inside a paragraph or list item as hard breaks. Inline
   formatting as docling writes it: `**bold**`, `*italic*`, `~~strike~~`,

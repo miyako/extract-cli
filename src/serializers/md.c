@@ -420,22 +420,82 @@ static int is_number(const char *s, size_t n)
 
 #define MD_MAX_COLS 1024
 
+/* The cell at a slot as docling-core's grid has it: its first slot, text,
+ * whether it is a column header (an empty slot is not). */
+static void md_slot(const ux_tree *t, size_t id, size_t r, size_t c, size_t *r0, size_t *c0, int *hdr, int *text)
+{
+    const ux_block *b = t->nodes[id].b;
+    size_t rs, cs, k;
+    const ux_str *s;
+    int empty;
+    ux_table_cell(t, id, r, c, r0, c0, &rs, &cs);
+    s = &b->cells[*r0 * b->cols + *c0];
+    empty = (b->sparse && ux_tree_cell_group(t, id, *r0, *c0) < 0 && !s->n) || (b->absent && b->absent[*r0 * b->cols + *c0]);
+    if (b->cell_flags) *hdr = !empty && (b->cell_flags[*r0 * b->cols + *c0] & UX_CELL_COL_HEADER);
+    else *hdr = !empty && *r0 < b->header_rows;
+    *text = 0;
+    for (k = 0; k < s->n; k++)
+        if (!strchr(" \t\n\r\f\v", s->p[k])) *text = 1;
+}
+
+/* docling-core's header row count (TableData._count_column_header_rows,
+ * then 1 for a table that flags no header below row 0) */
+static size_t md_header_rows(const ux_tree *t, size_t id)
+{
+    const ux_block *b = t->nodes[id].b;
+    size_t r, c, r0, c0, first = (size_t)-1, n = 0;
+    int hdr, text, below = 0, any_below = 0;
+    for (r = 0; r < b->rows; r++)
+        for (c = 0; c < b->cols; c++) {
+            md_slot(t, id, r, c, &r0, &c0, &hdr, &text);
+            if (r0 == r && c0 == c && c0 < first) {
+                /* table_cells leave out empty slots */
+                const ux_str *s = &b->cells[r0 * b->cols + c0];
+                int empty = (b->sparse && ux_tree_cell_group(t, id, r0, c0) < 0 && !s->n) || (b->absent && b->absent[r0 * b->cols + c0]);
+                if (!empty) first = c0;
+            }
+        }
+    if (first == (size_t)-1) first = 0;
+    for (r = 1; r < b->rows; r++)
+        for (c = 0; c < b->cols; c++) {
+            md_slot(t, id, r, c, &r0, &c0, &hdr, &text);
+            if (hdr) any_below = 1;
+            if (hdr && c0 == first && r0 == r) below = 1;
+        }
+    for (r = 0; r < b->rows; r++) {
+        int flagged = 0, body = 0;
+        for (c = 0; c < b->cols; c++) {
+            md_slot(t, id, r, c, &r0, &c0, &hdr, &text);
+            if (r0 != r) continue;
+            if (hdr) flagged = 1;
+            else if (text && c0 != first && (r > 0 || below)) body = 1;
+        }
+        if (!flagged || body) break;
+        n++;
+    }
+    if (!n && b->rows && !any_below) n = 1;
+    return n;
+}
+
 /* GitHub table as tabulate(tablefmt="github", disable_numparse=True) prints
- * it in docling: first row is the header, columns whose non-empty body cells
- * are all numeric are right-aligned, minimum width is header width + 2. */
+ * it in docling: the column header rows are joined per column with " - "
+ * (a text repeated from the row above once), columns whose non-empty body
+ * cells are all numeric are right-aligned, minimum width is header width + 2. */
 static void write_table_md(w_ctx *c, const ux_tree *t, size_t id)
 {
     const ux_block *b = t->nodes[id].b;
-    size_t r, k, cols = b->cols < MD_MAX_COLS ? b->cols : MD_MAX_COLS;
-    size_t *widths, *offs;
+    size_t r, k, cols = b->cols < MD_MAX_COLS ? b->cols : MD_MAX_COLS, nh;
+    size_t *widths, *offs, *hoff;
     unsigned char *right;
     ux_buf cells;
     if (!b->rows || !cols) return;
+    nh = md_header_rows(t, id);
     widths = (size_t *)calloc(cols, sizeof(size_t));
     right = (unsigned char *)calloc(cols, 1);
     offs = (size_t *)calloc(b->rows * cols + 1, sizeof(size_t));
-    if (!widths || !right || !offs) {
-        free(widths); free(right); free(offs);
+    hoff = (size_t *)calloc(cols + 1, sizeof(size_t));
+    if (!widths || !right || !offs || !hoff) {
+        free(widths); free(right); free(offs); free(hoff);
         c->out->oom = 1;
         return;
     }
@@ -451,18 +511,34 @@ static void write_table_md(w_ctx *c, const ux_tree *t, size_t id)
             else if (r > 0 && ux_tree_cell_group(t, id, r - 1, k) == g)
                 buf_copy_within(&cells, offs[(r - 1) * cols + k], offs[(r - 1) * cols + k + 1] - offs[(r - 1) * cols + k]);
             else render_rich_cell(&cells, c, t, (size_t)g);
-            if (r > 0) strip_from(&cells, offs[r * cols + k]); /* tabulate strips body cells, not headers */
+            if (r >= nh) strip_from(&cells, offs[r * cols + k]); /* tabulate strips body cells, not headers */
         }
     offs[b->rows * cols] = cells.n;
 #define CELL(rr, kk) (cells.p + offs[(rr) * cols + (kk)])
 #define CELLN(rr, kk) (offs[(rr) * cols + (kk) + 1] - offs[(rr) * cols + (kk)])
+    /* the header: per column, the header rows' texts joined */
+    for (k = 0; k < cols; k++) {
+        size_t start = cells.n, last = 0, lastn = 0;
+        int have = 0;
+        for (r = 0; r < nh; r++) {
+            size_t o = offs[r * cols + k], n = CELLN(r, k);
+            if (!n || (have && n == lastn && !memcmp(cells.p + last, cells.p + o, n))) continue;
+            if (have) ux_buf_puts(&cells, " - ");
+            buf_copy_within(&cells, o, n);
+            last = o, lastn = n, have = 1;
+        }
+        hoff[k] = start;
+    }
+    hoff[cols] = cells.n;
+#define HDR(kk) (cells.p + hoff[kk])
+#define HDRN(kk) (hoff[(kk) + 1] - hoff[kk])
     for (k = 0; k < cols; k++) {
         int numeric = 0, other = 0;
-        widths[k] = ux_utf8_width(CELL(0, k), CELLN(0, k)) + 2;
-        for (r = 0; r < b->rows; r++) {
+        widths[k] = ux_utf8_width(HDR(k), HDRN(k)) + 2;
+        for (r = nh; r < b->rows; r++) {
             size_t w = ux_utf8_width(CELL(r, k), CELLN(r, k));
             if (w > widths[k]) widths[k] = w;
-            if (r > 0 && CELLN(r, k)) {
+            if (CELLN(r, k)) {
                 if (is_number(CELL(r, k), CELLN(r, k))) numeric = 1;
                 else other = 1;
             }
@@ -470,18 +546,22 @@ static void write_table_md(w_ctx *c, const ux_tree *t, size_t id)
         right[k] = numeric && !other;
     }
     sep_block(c);
-    for (r = 0; r < b->rows; r++) {
-        if (r) ux_buf_putc(c->out, '\n');
+    for (r = nh; r <= b->rows; r++) { /* the header line, then the body rows */
+        int head = r == nh;
+        size_t row = head ? 0 : r - 1;
+        if (!head) ux_buf_putc(c->out, '\n');
         ux_buf_putc(c->out, '|');
         for (k = 0; k < cols; k++) {
-            size_t pad = widths[k] - ux_utf8_width(CELL(r, k), CELLN(r, k));
+            const char *p = head ? HDR(k) : CELL(row, k);
+            size_t n = head ? HDRN(k) : CELLN(row, k);
+            size_t pad = widths[k] - ux_utf8_width(p, n);
             ux_buf_putc(c->out, ' ');
             if (right[k]) ux_buf_repeat(c->out, ' ', pad);
-            ux_buf_put(c->out, CELL(r, k), CELLN(r, k));
+            ux_buf_put(c->out, p, n);
             if (!right[k]) ux_buf_repeat(c->out, ' ', pad);
             ux_buf_puts(c->out, " |");
         }
-        if (r == 0) {
+        if (head) {
             ux_buf_puts(c->out, "\n|");
             for (k = 0; k < cols; k++) {
                 ux_buf_repeat(c->out, '-', widths[k] + 2);
@@ -491,10 +571,13 @@ static void write_table_md(w_ctx *c, const ux_tree *t, size_t id)
     }
 #undef CELL
 #undef CELLN
+#undef HDR
+#undef HDRN
     ux_buf_free(&cells);
     free(widths);
     free(right);
     free(offs);
+    free(hoff);
 }
 
 static void write_group(w_ctx *c, const ux_tree *t, size_t id, int indent)

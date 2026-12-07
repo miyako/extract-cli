@@ -1,0 +1,102 @@
+%PDF-1.4
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 6 0 R >> >> >>
+endobj
+4 0 obj
+<< /Length 2601 >>
+stream
+BT /F2 14 Tf 72 740 Td (Spans and two columns) Tj ET
+BT /F1 10 Tf 72 715 Td (A ruled table whose header spans rows and columns:) Tj ET
+0.5 w 72 700 m 490 700 l S
+0.5 w 250 686 m 490 686 l S
+0.5 w 72 672 m 490 672 l S
+BT /F2 10 Tf 78 676 Td (Model) Tj ET
+BT /F2 10 Tf 176 676 Td (Size) Tj ET
+BT /F2 10 Tf 347 690 Td (Accuracy) Tj ET
+BT /F2 10 Tf 256 676 Td (simple) Tj ET
+BT /F2 10 Tf 336 676 Td (complex) Tj ET
+BT /F2 10 Tf 416 676 Td (all) Tj ET
+BT /F1 10 Tf 78 652 Td (Group A) Tj ET
+BT /F1 10 Tf 176 660 Td (small) Tj ET
+BT /F1 10 Tf 256 660 Td (0.91) Tj ET
+BT /F1 10 Tf 336 660 Td (0.83) Tj ET
+BT /F1 10 Tf 416 660 Td (0.88) Tj ET
+0.5 w 170 656 m 490 656 l S
+BT /F1 10 Tf 176 644 Td (large) Tj ET
+BT /F1 10 Tf 256 644 Td (0.94) Tj ET
+BT /F1 10 Tf 336 644 Td (0.86) Tj ET
+BT /F1 10 Tf 416 644 Td (0.90) Tj ET
+0.5 w 72 640 m 490 640 l S
+BT /F1 10 Tf 78 620 Td (Group B) Tj ET
+BT /F1 10 Tf 176 628 Td (small) Tj ET
+BT /F1 10 Tf 256 628 Td (0.89) Tj ET
+BT /F1 10 Tf 336 628 Td (0.80) Tj ET
+BT /F1 10 Tf 416 628 Td (0.85) Tj ET
+0.5 w 170 624 m 490 624 l S
+BT /F1 10 Tf 176 612 Td (large) Tj ET
+BT /F1 10 Tf 256 612 Td (0.92) Tj ET
+BT /F1 10 Tf 336 612 Td (0.84) Tj ET
+BT /F1 10 Tf 416 612 Td (0.89) Tj ET
+0.5 w 72 608 m 490 608 l S
+0.5 w 72 700 m 72 608 l S
+0.5 w 170 700 m 170 608 l S
+0.5 w 250 700 m 250 608 l S
+0.5 w 330 686 m 330 608 l S
+0.5 w 410 686 m 410 608 l S
+0.5 w 490 700 m 490 608 l S
+BT /F1 10 Tf 72 584 Td (The groups span two rows each.) Tj ET
+BT /F1 10 Tf 72 548 Td (A two-column table without rules:) Tj ET
+BT /F2 10 Tf 72 526 Td (Property) Tj ET
+BT /F2 10 Tf 220 526 Td (Value) Tj ET
+BT /F1 10 Tf 72 512 Td (Width) Tj ET
+BT /F1 10 Tf 220 512 Td (120 mm) Tj ET
+BT /F1 10 Tf 72 498 Td (Height) Tj ET
+BT /F1 10 Tf 220 498 Td (80 mm) Tj ET
+BT /F1 10 Tf 72 484 Td (Weight) Tj ET
+BT /F1 10 Tf 220 484 Td (1.2 kg) Tj ET
+BT /F1 10 Tf 72 470 Td (Supply voltage) Tj ET
+BT /F1 10 Tf 220 470 Td (230 V) Tj ET
+BT /F1 10 Tf 72 456 Td (Power) Tj ET
+BT /F1 10 Tf 220 456 Td (45 W) Tj ET
+BT /F1 10 Tf 72 426 Td (Equations are not tables:) Tj ET
+BT /F1 10 Tf 250 406 Td (E = m c2) Tj ET
+BT /F1 10 Tf 500 406 Td (\(1\)) Tj ET
+BT /F1 10 Tf 250 390 Td (F = m a) Tj ET
+BT /F1 10 Tf 500 390 Td (\(2\)) Tj ET
+BT /F1 10 Tf 250 374 Td (p = m v) Tj ET
+BT /F1 10 Tf 500 374 Td (\(3\)) Tj ET
+BT /F1 10 Tf 72 348 Td (Nor is a short list of names with notes:) Tj ET
+BT /F1 10 Tf 72 330 Td (Alice) Tj ET
+BT /F1 10 Tf 220 330 Td (arrives Monday) Tj ET
+BT /F1 10 Tf 72 316 Td (Bob) Tj ET
+BT /F1 10 Tf 220 316 Td (leaves early) Tj ET
+BT /F1 10 Tf 72 302 Td (Carol) Tj ET
+BT /F1 10 Tf 220 302 Td (brings the maps) Tj ET
+endstream
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+6 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica-Bold >>
+endobj
+xref
+0 7
+0000000000 65535 f 
+0000000009 00000 n 
+0000000058 00000 n 
+0000000115 00000 n 
+0000000251 00000 n 
+0000002904 00000 n 
+0000002974 00000 n 
+trailer
+<< /Size 7 /Root 1 0 R >>
+startxref
+3049
+%%EOF
