@@ -4,7 +4,7 @@ CC      ?= cc
 CFLAGS  ?= -O2
 WARN    := -std=c11 -Wall -Wextra -Wpedantic -Wshadow -Wstrict-prototypes
 CPPFLAGS += -Iinclude
-SRC     := $(wildcard src/util/*.c src/core/*.c src/parsers/*.c src/serializers/*.c)
+SRC     := $(wildcard src/util/*.c src/core/*.c src/parsers/*.c src/serializers/*.c src/tokenizer/*.c)
 OBJ     := $(SRC:%.c=build/obj/%.o)
 
 all: build/extract

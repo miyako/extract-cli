@@ -5,8 +5,11 @@
 static const ux_serializer sers[] = {
     {"md", "md", ux_ser_md},
     {"json", "json", ux_ser_json},
+    {"yaml", "yaml", ux_ser_yaml},
     {"html", "html", ux_ser_html},
     {"text", "txt", ux_ser_text},
+    {"doctags", "doctags", ux_ser_doctags},
+    {"chunks", "jsonl", ux_ser_chunks},
     {NULL, NULL, NULL}};
 
 const ux_serializer *ux_serializers(void) { return sers; }

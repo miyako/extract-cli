@@ -42,12 +42,12 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.preflight.outputs.source_sha }}
-      - run: apk add --no-cache build-base cmake file
-      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DEXTRACT_STATIC=ON -DEXTRACT_WERROR=ON
+      - run: apk add --no-cache build-base cmake file git python3
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DEXTRACT_STATIC=ON -DEXTRACT_USE_LLAMA_CPP=ON -DEXTRACT_WERROR=ON
       - run: cmake --build build --parallel
       - run: cd build && ctest --output-on-failure
       - name: verify static
-        run: file build/extract | grep -q 'static' && ! ldd build/extract 2>/dev/null | grep -q '=>'
+        run: python3 scripts/check_static_linkage.py build/extract --fully-static
       - name: Report binary size
         run: ls -l build/extract
       - name: Stage release asset
@@ -66,9 +66,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.preflight.outputs.source_sha }}
-      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DEXTRACT_WERROR=ON -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DEXTRACT_WERROR=ON -DEXTRACT_USE_LLAMA_CPP=ON -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64"
       - run: cmake --build build --parallel
       - run: cd build && ctest --output-on-failure
+      - name: verify static tokenizer dependencies
+        run: python scripts/check_static_linkage.py build/extract
       - name: verify universal
         run: lipo -archs build/extract | grep -q arm64 && lipo -archs build/extract | grep -q x86_64
       - name: Report binary size
@@ -89,9 +94,14 @@ jobs:
       - uses: actions/checkout@v4
         with:
           ref: ${{ needs.preflight.outputs.source_sha }}
-      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DEXTRACT_STATIC=ON
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DEXTRACT_STATIC=ON -DEXTRACT_USE_LLAMA_CPP=ON
       - run: cmake --build build --config Release --parallel
       - run: cd build && ctest -C Release --output-on-failure
+      - name: verify static tokenizer dependencies
+        run: python scripts/check_static_linkage.py build/Release/extract.exe
       - name: Report binary size
         shell: bash
         run: ls -l build/Release/extract.exe

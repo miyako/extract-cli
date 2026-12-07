@@ -1,5 +1,6 @@
 /* main.c - the extract command line */
 #include <errno.h>
+#include <limits.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -44,6 +45,9 @@ typedef struct {
     int                  fail_never;
     ux_parse_opts        popts;
     int                  json_indent;
+    const char          *tokenizer_path;
+    ux_tok              *tokenizer;
+    ux_chunk_opts        chunks;
 } cli_opts;
 
 typedef struct {
@@ -99,7 +103,7 @@ static void usage(FILE *f)
           "directory, or - for standard input.\n"
           "\n"
           "options:\n"
-          "  -t, --to FMT           output format, repeatable: md json html text   [md]\n"
+          "  -t, --to FMT           output format: md json yaml html text doctags chunks   [md]\n"
           "  -f, --from FMT         only process inputs detected as FMT (repeatable)\n"
           "  -o, --output DIR       write DIR/<stem>.<ext> for every source and format\n"
           "      --output-file PATH exact output path (one source, one --to); - = stdout\n"
@@ -113,6 +117,14 @@ static void usage(FILE *f)
           "      --abort-on-error   stop at the first failing source\n"
           "      --fail-on never|failure|partial                       [failure]\n"
           "      --compact          compact JSON output\n"
+          "      --tokenizer PATH   GGUF tokenizer required for chunks\n"
+          "      --max-tokens N     chunk token budget                         [512]\n"
+          "      --overlap N        blocks (semantic) or tokens (fixed)       [0]\n"
+          "      --chunks-shape S   semantic or fixed                          [semantic]\n"
+          "      --min-fill R       drop/merge final chunks below this ratio   [0.20]\n"
+          "      --pad / --no-pad   fixed chunks only                          [off]\n"
+          "      --pad-reserve N    fixed-mode token headroom; -1 = automatic  [automatic]\n"
+          "      --chunks-as-tokens include token_ids in chunks JSONL\n"
           "  -v, --verbose          report every file and its warnings\n"
           "  -q, --quiet            report nothing but usage errors\n"
           "      --version          print the version and exit\n"
@@ -141,7 +153,6 @@ static void list_formats(void)
     }
     printf("\noutput formats:\n");
     for (s = ux_serializers(); s->name; s++) printf("  %-6s .%s\n", s->name, s->ext);
-    printf("\nplanned outputs: yaml doctags chunks\n");
 }
 
 /* ---------- files ---------- */
@@ -471,6 +482,9 @@ static int convert_one(const cli_opts *o, const char *path, strvec *used, int si
     so.filename = strcmp(path, "-") == 0 ? "stdin" : base_name(path);
     so.binary_hash = ux_binary_hash(data, len);
     so.json_indent = o->json_indent;
+    so.tokenizer = o->tokenizer;
+    so.chunks = &o->chunks;
+    so.err = &err;
     free(data);
 
     for (i = 0; i < o->n_to; i++) {
@@ -480,10 +494,11 @@ static int convert_one(const cli_opts *o, const char *path, strvec *used, int si
         ux_buf_init(&out);
         rc = o->to[i]->fn(&doc, &so, &out);
         if (rc) {
-            ux_fail(&err, (ux_code)rc, UX_NOPOS, "%s writer failed", o->to[i]->name);
+            if (err.code == UX_OK)
+                ux_fail(&err, (ux_code)rc, UX_NOPOS, "%s writer failed", o->to[i]->name);
             report(o, path, "error", &doc, &err);
             ux_buf_free(&out);
-            result = 1;
+            result = rc == UX_E_TOKENIZER ? EXIT_TOKENIZER : 1;
             break;
         }
         if (o->output_file) target = o->output_file;
@@ -511,8 +526,19 @@ static int parse_size(const char *s, size_t *out)
     unsigned long long v;
     errno = 0;
     v = strtoull(s, &end, 10);
-    if (errno || end == s || *end || s[0] == '-') return -1;
+    if (errno || end == s || *end || s[0] == '-' || v > SIZE_MAX) return -1;
     *out = (size_t)v;
+    return 0;
+}
+
+static int parse_ratio(const char *s, double *out)
+{
+    char *end;
+    double v;
+    errno = 0;
+    v = strtod(s, &end);
+    if (errno || end == s || *end || v != v || v < 0 || v > 1) return -1;
+    *out = v;
     return 0;
 }
 
@@ -624,6 +650,11 @@ int main(int argc, char **argv)
     memset(&o, 0, sizeof o);
     ux_parse_opts_default(&o.popts);
     o.json_indent = 2;
+    o.chunks.shape = UX_SHAPE_SEMANTIC;
+    o.chunks.max_tokens = 512;
+    o.chunks.min_fill = 0.20;
+    o.chunks.pad_reserve = -1;
+    o.chunks.add_special = 1;
 
     if (argc > 1) {
         if (strcmp(argv[1], "convert") == 0) first = 2;
@@ -690,6 +721,39 @@ int main(int argc, char **argv)
         } else if (!strcmp(name, "--output-file")) {
             NEED_VALUE();
             o.output_file = val;
+        } else if (!strcmp(name, "--tokenizer")) {
+            NEED_VALUE();
+            o.tokenizer_path = val;
+        } else if (!strcmp(name, "--max-tokens")) {
+            size_t n;
+            NEED_VALUE();
+            if (parse_size(val, &n) || n == 0 || n > UINT32_MAX) { status = arg_err("invalid --max-tokens '%s'", val); goto done; }
+            o.chunks.max_tokens = (uint32_t)n;
+        } else if (!strcmp(name, "--overlap")) {
+            size_t n;
+            NEED_VALUE();
+            if (parse_size(val, &n) || n > UINT32_MAX) { status = arg_err("invalid --overlap '%s'", val); goto done; }
+            o.chunks.overlap = (uint32_t)n;
+        } else if (!strcmp(name, "--min-fill")) {
+            NEED_VALUE();
+            if (parse_ratio(val, &o.chunks.min_fill)) { status = arg_err("invalid --min-fill '%s'", val); goto done; }
+            o.chunks.min_fill_explicit = 1;
+        } else if (!strcmp(name, "--chunks-shape")) {
+            NEED_VALUE();
+            if (!strcmp(val, "semantic")) o.chunks.shape = UX_SHAPE_SEMANTIC;
+            else if (!strcmp(val, "fixed")) o.chunks.shape = UX_SHAPE_FIXED;
+            else { status = arg_err("invalid --chunks-shape '%s' (semantic or fixed)", val); goto done; }
+        } else if (!strcmp(name, "--pad")) {
+            o.chunks.pad = 1;
+        } else if (!strcmp(name, "--no-pad")) {
+            o.chunks.pad = 0;
+        } else if (!strcmp(name, "--pad-reserve")) {
+            size_t n;
+            NEED_VALUE();
+            if (parse_size(val, &n) || n > INT_MAX) { status = arg_err("invalid --pad-reserve '%s'", val); goto done; }
+            o.chunks.pad_reserve = (int)n;
+        } else if (!strcmp(name, "--chunks-as-tokens")) {
+            o.chunks.include_token_ids = 1;
         } else if (!strcmp(name, "-r") || !strcmp(name, "--recursive")) {
             o.recursive = 1;
         } else if (!strcmp(name, "--charset")) {
@@ -748,6 +812,39 @@ int main(int argc, char **argv)
         goto done;
     }
     if (!o.n_to) o.to[o.n_to++] = ux_serializer_by_name("md");
+    {
+        int j, wants_chunks = 0;
+        for (j = 0; j < o.n_to; j++) if (!strcmp(o.to[j]->name, "chunks")) wants_chunks = 1;
+        if (wants_chunks) {
+            ux_err err;
+            if (!o.tokenizer_path) {
+                fprintf(stderr, "extract: E_TOKENIZER: --to chunks requires --tokenizer PATH\n");
+                status = EXIT_TOKENIZER;
+                goto done;
+            }
+            if (o.chunks.pad && o.chunks.shape != UX_SHAPE_FIXED) {
+                status = arg_err("%s", "--pad is only valid with --chunks-shape fixed");
+                goto done;
+            }
+            if (o.chunks.pad_reserve >= 0 && o.chunks.shape != UX_SHAPE_FIXED) {
+                status = arg_err("%s", "--pad-reserve is only valid with --chunks-shape fixed");
+                goto done;
+            }
+            memset(&err, 0, sizeof err);
+            if (ux_tok_open(o.tokenizer_path, &o.tokenizer, &err)) {
+                fprintf(stderr, "extract: %s: %s\n", ux_code_name(err.code), err.detail);
+                status = EXIT_TOKENIZER;
+                goto done;
+            }
+            if (o.verbose && !o.quiet) {
+#ifdef EXTRACT_USE_LLAMA_CPP
+                fprintf(stderr, "extract: tokenizer backend: llama.cpp\n");
+#else
+                fprintf(stderr, "extract: tokenizer backend: builtin\n");
+#endif
+            }
+        }
+    }
 
     /* expand directories */
     for (k = 0; k < sources.n; k++) {
@@ -778,6 +875,7 @@ int main(int argc, char **argv)
         else if (rc > 0) {
             n_fail++;
             if (rc == 2) { status = EXIT_ENV; break; }
+            if (rc == EXIT_TOKENIZER) { status = EXIT_TOKENIZER; break; }
             if (o.abort_on_error) break;
         }
     }
@@ -785,6 +883,7 @@ int main(int argc, char **argv)
     if (o.verbose && !o.quiet && !o.report_json)
         fprintf(stderr, "extract: %d converted, %d failed\n", n_ok, n_fail);
 done:
+    ux_tok_close(o.tokenizer);
     sv_free(&sources);
     sv_free(&files);
     sv_free(&used);

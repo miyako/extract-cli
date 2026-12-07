@@ -14,7 +14,7 @@ are read in sorted order; entries whose names start with `.` are skipped;
 
 | Option | Meaning | Default |
 | --- | --- | --- |
-| `-t`, `--to FMT` | output format, repeatable: `md` `json` `html` `text` | `md` |
+| `-t`, `--to FMT` | output format, repeatable: `md` `json` `yaml` `html` `text` `doctags` `chunks` | `md` |
 | `-f`, `--from FMT` | process only inputs detected as FMT (repeatable; extensions such as `htm` are accepted as aliases) | all |
 | `-o`, `--output DIR` | write `DIR/<stem>.<ext>`; created if missing | — |
 | `--output-file PATH` | exact output path, one source and one `--to` only; `-` is stdout | — |
@@ -27,6 +27,14 @@ are read in sorted order; entries whose names start with `.` are skipped;
 | `--abort-on-error` | stop at the first failing source | off |
 | `--fail-on never\|failure\|partial` | what makes the exit status non-zero; `partial` also counts documents with warnings | `failure` |
 | `--compact` | compact JSON instead of 2-space indentation | off |
+| `--tokenizer PATH` | local GGUF tokenizer; required for `--to chunks` | — |
+| `--max-tokens N` | maximum chunk token count | 512 |
+| `--overlap N` | semantic whole blocks or fixed token overlap | 0 |
+| `--min-fill R` | semantic final-chunk merge / fixed tail-drop ratio, 0–1 | semantic: 0.20; fixed: off |
+| `--chunks-shape semantic\|fixed` | semantic or fixed chunking | semantic |
+| `--pad`, `--no-pad` | pad fixed chunks to `--max-tokens` using GGUF pad ID | off |
+| `--pad-reserve N` | fixed-mode content headroom; omit for `max(4, max_tokens/64)` | automatic |
+| `--chunks-as-tokens` | include `token_ids` in each chunks JSONL record | off |
 | `-v`, `--verbose` | report every file, its warnings and a summary | off |
 | `-q`, `--quiet` | report nothing but usage errors | off |
 
@@ -52,9 +60,8 @@ have are accepted so existing command lines keep working: `--ocr`,
 | 0 | every source converted (or `--fail-on never`) |
 | 1 | at least one source failed |
 | 2 | usage error |
+| 3 | tokenizer/configuration error (missing/unsupported/malformed GGUF) |
 | 4 | output could not be written (directory or file) |
-
-Code 3 is reserved for tokenizer/configuration errors (chunking, P2).
 
 ## Reports
 
@@ -222,6 +229,9 @@ than links and form fields.
   default port dropped, dot segments resolved, percent-encoding; paths
   without a scheme cleaned like `PurePosixPath`). Pictures carry their
   caption as a `caption` child.
+- **yaml** — the same canonical DoclingDocument data as JSON, emitted as
+  YAML 1.2 block style with quoted string scalars. Numbers, booleans, nulls,
+  arrays and mappings retain their JSON types.
 - **html** — standalone semantic HTML5 (`article`, `h1`–`h6`, `p`,
   `ul`/`ol`, `table` with `thead`, `pre`, `figure`/`figcaption`;
   `strong`, `em`, `u`, `del`, `sub`, `sup`, `code` and `a` for runs, links
@@ -234,6 +244,50 @@ than links and form fields.
   empty list or a picture without caption or meta. The page around it
   (an `article` and a short stylesheet instead of docling's `div.page`
   and stylesheet, `<p>` instead of `span.inline-group`) is extract's own.
+- **doctags** — a stable flat projection: level-1 headings map to
+  `<title>`, deeper headings to `<section_header_level_N>`, paragraphs to
+  `<text>`, list items to `<list_item>` / `<ordered_list_item>`, and code,
+  quote, formula and picture blocks to their same-named tags. Tables map
+  to `<table><row><cell>…`; page breaks map to `<page_break/>`. Text is
+  XML-escaped. Inline formatting, coordinates and other Docling-specific
+  metadata are omitted; this is not full DocTags parity.
+- **chunks** — one JSON object per line with `seq`, `text`, `token_count`,
+  `heading_path`, `provenance`, `char_start` and `char_length`. Provenance
+  is an array of page/source-span records; unknown page/offset values are
+  JSON `null`. `pages` is also included as a convenience. Fixed-mode
+  character spans refer to the flattened text fed to the tokenizer.
+  `--chunks-as-tokens` adds exact `token_ids`. Chunks require
+  `--tokenizer PATH`; ordinary parsing and other output formats never
+  load or depend on a GGUF file.
+
+The default build uses a dependency-free GGUF tokenizer that supports only
+`tokenizer.ggml.model = gpt2` with `tokenizer.ggml.pre = gpt2`, and only
+ASCII input. Token IDs are exact for this supported byte-BPE contract.
+For broader exact support, configure with `-DEXTRACT_USE_LLAMA_CPP=ON` and
+allow CMake to fetch and build the pinned llama.cpp source. The optional
+backend delegates tokenization and detokenization to
+llama.cpp and accepts BPE (`gpt2` with `gpt-2`, `llama-bpe` or `llama3`
+pre-tokenizers), LLaMA SPM (`llama` with `llama-spm`,
+`llama` or `spm`), and T5 UGM (`t5` with
+`t5`). Other vocab or pre-tokenizer families, missing required metadata and
+malformed GGUF files fail explicitly with exit code 3; token counts are never
+estimated. The default build remains independent of llama.cpp. The optional
+backend statically links llama.cpp and ggml. macOS system libraries remain
+dynamically linked as required by the platform; see
+[`STATIC_TOKENIZER.md`](STATIC_TOKENIZER.md) for build provenance and linkage checks.
+
+Semantic chunks accumulate document blocks under their heading path,
+prefer sentence boundaries when a block is too large, and use token
+windows only when a sentence itself exceeds the budget. `--overlap` repeats
+whole semantic blocks where they fit within one quarter of the token
+budget. A short final semantic chunk is merged when it fits the budget;
+any repeated overlap prefix is excluded from that merge. Fixed chunks cut
+the encoded document into token windows;
+`--pad-reserve` reduces content capacity (default `max(4, max_tokens/64)`),
+and `--pad` fills each window to the requested maximum with the GGUF pad
+token. In fixed mode, an underfilled final window is retained unless
+`--min-fill R` is explicitly supplied; then the final window is dropped
+when its content is below that fraction of `--max-tokens`.
 
 ## Decisions taken where the specs differ
 

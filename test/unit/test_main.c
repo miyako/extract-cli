@@ -496,6 +496,16 @@ static void test_serializers(void)
     CHECK(strstr(out.p, "\"level\":1") != NULL);
     CHECK(strstr(out.p, "\"marker\":\"2.\"") != NULL);
     CHECK(strstr(out.p, "\"parent\":{\"$ref\":\"#/groups/0\"}") != NULL);
+    ux_buf_reset(&out);
+    CHECK(ux_ser_yaml(&d, &so, &out) == 0);
+    CHECK(strstr(out.p, "\"schema_name\": \"DoclingDocument\"") != NULL);
+    CHECK(strstr(out.p, "  - \"self_ref\":") != NULL);
+    CHECK(strstr(out.p, "\"marker\": \"2.\"") != NULL);
+    ux_doc_add_text(&d, UX_PARAGRAPH, 0, "<&", 2);
+    ux_buf_reset(&out);
+    CHECK(ux_ser_doctags(&d, &so, &out) == 0);
+    CHECK(strstr(out.p, "<section_header_level_1>S_1</section_header_level_1>") != NULL);
+    CHECK(strstr(out.p, "<text>&lt;&amp;</text>") != NULL);
     ux_buf_free(&out);
     ux_doc_free(&d);
 }

@@ -13,19 +13,30 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
       - name: configure
         shell: bash
         run: |
           if [ "$RUNNER_OS" = "Windows" ]; then
-            cmake -S . -B build -DEXTRACT_STATIC=ON
+            cmake -S . -B build -DEXTRACT_STATIC=ON -DEXTRACT_USE_LLAMA_CPP=ON
           else
-            cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DEXTRACT_WERROR=ON
+            cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DEXTRACT_WERROR=ON -DEXTRACT_USE_LLAMA_CPP=ON
           fi
       - name: build
         run: cmake --build build --config Release --parallel
       - name: test
         working-directory: build
         run: ctest -C Release --output-on-failure
+      - name: verify static tokenizer dependencies
+        shell: bash
+        run: |
+          if [ "$RUNNER_OS" = "Windows" ]; then
+            python scripts/check_static_linkage.py build/Release/extract.exe
+          else
+            python scripts/check_static_linkage.py build/extract
+          fi
       - uses: actions/upload-artifact@v4
         with:
           name: extract-${{ matrix.os }}
@@ -38,12 +49,12 @@ jobs:
     container: alpine:3.20
     steps:
       - uses: actions/checkout@v4
-      - run: apk add --no-cache build-base cmake
-      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DEXTRACT_STATIC=ON -DEXTRACT_WERROR=ON
+      - run: apk add --no-cache build-base cmake git python3
+      - run: cmake -S . -B build -DCMAKE_BUILD_TYPE=Release -DEXTRACT_STATIC=ON -DEXTRACT_USE_LLAMA_CPP=ON -DEXTRACT_WERROR=ON
       - run: cmake --build build --parallel
       - run: cd build && ctest --output-on-failure
       - name: verify static
-        run: file build/extract | grep -q 'static' && ! ldd build/extract 2>/dev/null | grep -q '=>'
+        run: python3 scripts/check_static_linkage.py build/extract --fully-static
 
   sanitize:
     runs-on: ubuntu-latest

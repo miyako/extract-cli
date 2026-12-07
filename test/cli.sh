@@ -25,11 +25,14 @@ expect_rc 0 "version" "$EXE" --version
 grep -q '^extract ' "$T/out" && ok || bad "version text"
 expect_rc 0 "formats" "$EXE" formats
 grep -q '^  md ' "$T/out" && ok || bad "formats lists md"
+grep -q '^  yaml ' "$T/out" && ok || bad "formats lists yaml"
+grep -q '^  doctags ' "$T/out" && ok || bad "formats lists doctags"
+grep -q '^  chunks ' "$T/out" && ok || bad "formats lists chunks"
 expect_rc 2 "no sources" "$EXE"
 expect_rc 2 "unknown option" "$EXE" --bogus "$C/crlf.txt"
 expect_rc 2 "unknown --to" "$EXE" --to nope "$C/crlf.txt"
-expect_rc 2 "planned --to" "$EXE" --to chunks "$C/crlf.txt"
-grep -q 'not implemented yet' "$T/err" && ok || bad "planned --to message"
+expect_rc 3 "chunks requires tokenizer" "$EXE" --to chunks "$C/crlf.txt"
+grep -q 'E_TOKENIZER.*requires --tokenizer' "$T/err" && ok || bad "missing chunks tokenizer message"
 expect_rc 2 "several formats need --output" "$EXE" --to md --to json "$C/crlf.txt"
 expect_rc 2 "--output-file with two sources" "$EXE" --output-file "$T/x" "$C/crlf.txt" "$C/cp1252.txt"
 expect_rc 1 "missing file" "$EXE" "$T/does-not-exist.txt"
@@ -42,6 +45,96 @@ printf '# From stdin\n' | "$EXE" - >"$T/out" 2>&1 && grep -q '^# From stdin$' "$
 # --opt=value form and docling flags that are ignored
 expect_rc 0 "equals form + ignored flags" "$EXE" --to=text --ocr --table-mode accurate "$C/crlf.txt"
 grep -q '^Line one$' "$T/out" && ok || bad "text output"
+
+# YAML is the canonical JSON model in safe YAML 1.2 block form; DocTags escapes text.
+expect_rc 0 "yaml output" "$EXE" --to yaml "$C/escaping.md"
+grep -q '^"schema_name": "DoclingDocument"$' "$T/out" && ok || bad "yaml document schema"
+expect_rc 0 "doctags output" "$EXE" --to doctags "$C/escaping.md"
+grep -q '^<doctag>$' "$T/out" && grep -q '&amp;' "$T/out" && ok || bad "doctags escaping"
+
+# Minimal GPT-2 GGUF exercises exact ids, decode, semantic/fixed chunks, and errors.
+if [ "${EXTRACT_TEST_LLAMA_CPP:-0}" = "1" ]; then
+  : # llama.cpp behavior is covered by the dedicated parity integration test.
+elif command -v python3 >/dev/null 2>&1; then
+  python3 "$DIR/tools/gen_test_gguf.py" "$T/tokenizer.gguf"
+  printf 'Hello world.\n' > "$T/chunk.md"
+  expect_rc 2 "pad reserve requires fixed chunks" "$EXE" --to chunks --tokenizer "$T/tokenizer.gguf" --pad-reserve 0 "$T/chunk.md"
+  expect_rc 0 "semantic chunks" "$EXE" --to chunks --tokenizer "$T/tokenizer.gguf" --chunks-as-tokens "$T/chunk.md"
+  python3 - "$T/out" <<'PY' && ok || bad "semantic chunk ids/count"
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    rows = [json.loads(line) for line in f]
+assert len(rows) == 1
+assert rows[0]["text"] == "Hello world."
+assert rows[0]["token_count"] == 3
+assert rows[0]["token_ids"] == [13, 18, 8]
+assert rows[0]["provenance"] == [{"page": None, "char_start": 0, "char_length": 12}]
+PY
+  printf 'Hello world. Hello world.\n' > "$T/sentences.md"
+  expect_rc 0 "semantic sentence splitting" "$EXE" --to chunks --tokenizer "$T/tokenizer.gguf" --max-tokens 4 --min-fill 0 "$T/sentences.md"
+  python3 - "$T/out" <<'PY' && ok || bad "semantic sentence boundaries and spans"
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    rows = [json.loads(line) for line in f]
+assert [row["token_count"] for row in rows] == [4, 3]
+assert [row["text"] for row in rows] == ["Hello world. ", "Hello world."]
+assert rows[0]["char_start"] == 0 and rows[0]["char_length"] == 13
+assert rows[1]["char_start"] == 13 and rows[1]["char_length"] == 12
+assert rows[0]["provenance"] == [{"page": None, "char_start": 0, "char_length": 13}]
+PY
+printf 'Hello.\n\nHello world. Hello world.\n' > "$T/overlap.md"
+expect_rc 0 "semantic overlap falls back when it cannot fit" "$EXE" --to chunks --tokenizer "$T/tokenizer.gguf" --max-tokens 8 --overlap 1 --min-fill 0 "$T/overlap.md"
+python3 - "$T/out" <<'PY' && ok || bad "semantic overlap fallback respects token budget"
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+  rows = [json.loads(line) for line in f]
+assert [row["text"] for row in rows] == ["Hello.", "Hello world. Hello world."]
+assert all(row["token_count"] <= 8 for row in rows)
+PY
+  printf 'Hello world.Hello world.\n' > "$T/chunk2.md"
+  expect_rc 0 "fixed chunks" "$EXE" --to chunks --tokenizer "$T/tokenizer.gguf" --chunks-shape fixed --max-tokens 4 --pad-reserve 0 --overlap 1 --chunks-as-tokens "$T/chunk2.md"
+  python3 - "$T/out" <<'PY' && ok || bad "fixed chunk token windows"
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    rows = [json.loads(line) for line in f]
+assert [row["token_count"] for row in rows] == [4, 3]
+assert rows[1]["text"] == "Hello world."
+PY
+  expect_rc 0 "fixed padding" "$EXE" --to chunks --tokenizer "$T/tokenizer.gguf" --chunks-shape fixed --max-tokens 5 --pad-reserve 0 --pad --chunks-as-tokens "$T/chunk2.md"
+  python3 - "$T/out" <<'PY' && ok || bad "fixed chunk pad ids"
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    rows = [json.loads(line) for line in f]
+assert [len(row["token_ids"]) for row in rows] == [5, 5]
+assert rows[1]["token_ids"][-1] == 19
+assert rows[1]["token_count"] == 1
+PY
+  printf 'Hello world.Hello\n' > "$T/short-tail.md"
+  expect_rc 0 "fixed underfilled tail default" "$EXE" --to chunks --tokenizer "$T/tokenizer.gguf" --chunks-shape fixed --max-tokens 3 --pad-reserve 0 "$T/short-tail.md"
+  python3 - "$T/out" <<'PY' && ok || bad "fixed chunks retain tail unless requested"
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    rows = [json.loads(line) for line in f]
+assert [row["token_count"] for row in rows] == [3, 1]
+PY
+  expect_rc 0 "fixed underfilled tail explicit" "$EXE" --to chunks --tokenizer "$T/tokenizer.gguf" --chunks-shape fixed --max-tokens 3 --pad-reserve 0 --min-fill 0.5 "$T/short-tail.md"
+  python3 - "$T/out" <<'PY' && ok || bad "fixed chunks drop explicitly underfilled tail"
+import json, sys
+with open(sys.argv[1], encoding="utf-8") as f:
+    rows = [json.loads(line) for line in f]
+assert [row["token_count"] for row in rows] == [3]
+PY
+python3 "$DIR/tools/gen_test_gguf.py" "$T/unsupported.gguf" llama gpt2
+expect_rc 3 "unsupported GGUF tokenizer family" "$EXE" --to chunks --tokenizer "$T/unsupported.gguf" "$T/chunk.md"
+grep -q 'unsupported GGUF tokenizer family' "$T/err" && ok || bad "unsupported GGUF family is explicit"
+head -c 24 "$T/tokenizer.gguf" > "$T/malformed.gguf"
+expect_rc 3 "malformed GGUF metadata" "$EXE" --to chunks --tokenizer "$T/malformed.gguf" "$T/chunk.md"
+grep -q 'E_TOKENIZER' "$T/err" && ok || bad "malformed GGUF is explicit"
+  expect_rc 3 "unsupported non-ASCII tokenizer input" "$EXE" --to chunks --tokenizer "$T/tokenizer.gguf" "$C/japanese.md"
+  grep -q 'ASCII text only' "$T/err" && ok || bad "unsupported input is explicit"
+else
+  bad "python3 required for GGUF test fixture"
+fi
 
 # output directory layout and collisions
 mkdir -p "$T/a" "$T/b"
